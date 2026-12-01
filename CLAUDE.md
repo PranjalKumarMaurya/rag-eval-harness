@@ -18,11 +18,38 @@ Built module by module; the owner designs each module and must be able to explai
    alternative you didn't take.
 7. **Public repo.** Nothing from any employer's codebase, data or prompts.
 
-## Owner fills in at Session 2 (M0)
-- Stack and versions:
-- Commands (setup / test / lint / run):
-- Layout (where things live):
-- Conventions (style, typing, test naming):
+## Stack
+<!-- Fixed for the whole project. Change only by an explicit decision logged in projects.md. -->
+- Python 3.12 · uv for dependencies, venv and lock file (never pip, never poetry)
+- pydantic-settings for config · pytest + pytest-socket for tests · ruff for lint and format
+- Libraries for later modules (LlamaIndex, Qdrant, bm25s, Voyage, Anthropic) are added only in the
+  module that needs them. Look up their current APIs with Context7; don't rely on memory.
+
+## Commands
+<!-- Claude runs these exact commands; it must not invent alternatives. -->
+- Setup: `uv sync`
+- Test: `uv run pytest -q`
+- Lint: `uv run ruff check . && uv run ruff format --check .`
+- Format: `uv run ruff format .`
+- All checks (run before every commit): `make check`
+
+## Layout
+<!-- Where each kind of file goes. -->
+- `src/rag_eval/` package code; one file (or subpackage) per pipeline stage
+- `src/rag_eval/llm/` the only place that imports provider SDKs (the budget-checked client)
+- `tests/` mirrors `src/`: `tests/test_<module>.py`
+- `scripts/` command-line entry points (download corpus, build index, run eval)
+- `data/` corpus manifest committed; downloaded and generated data gitignored
+- `runs/` per-run logs and the spend ledger (gitignored); final results tables go in `docs/results/`
+- `docs/sessions/` session reports · `docs/specs/` module specs
+
+## Conventions
+<!-- House rules that a test, lint or review can check. -->
+- Type hints on every public function; short docstring stating input -> output
+- Every paid call goes through `rag_eval.llm`; nothing else imports `anthropic` or `voyageai`
+- Tests never touch the network (pytest-socket enforces it); paid clients are faked in tests
+- Prices live in one table with the date and source URL
+- Git: one branch per module named `mN-<name>`; PR into `main`; CI job `lint-and-test` must pass
 
 ## End of every session
 Write `docs/sessions/SNN-<module>.md` from `docs/sessions/TEMPLATE.md`.
