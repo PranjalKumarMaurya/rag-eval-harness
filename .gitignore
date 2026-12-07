@@ -7,7 +7,7 @@
 data/raw/
 data/parsed/
 data/index/
-runs/cache/
+runs/
 
 # --- python ---
 __pycache__/

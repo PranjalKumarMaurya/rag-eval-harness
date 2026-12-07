@@ -1,0 +1,41 @@
+[project]
+name = "rag-eval"
+version = "0.1.0"
+description = "RAG pipeline over RBI PDFs with an honest, budget-checked evaluation harness."
+authors = [
+    { name = "Pranjal Kumar Maurya", email = "workwithpranjal@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic-settings>=2.16.3",
+]
+
+[build-system]
+requires = ["uv_build>=0.11.15,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-socket>=0.8.1",
+    "ruff>=0.17.6",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+# E/W pycodestyle, F pyflakes, I isort, B bugbear, UP pyupgrade, SIM simplify,
+# ANN annotations (enforces "type hints on every public function").
+select = ["E", "W", "F", "I", "B", "UP", "SIM", "ANN"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["ANN"]
+
+[tool.pytest]
+minversion = "9.0"
+testpaths = ["tests"]
+# --disable-socket: pytest-socket makes any network access in a test raise SocketBlockedError.
+addopts = ["-ra", "--disable-socket"]
+strict = true
