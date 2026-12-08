@@ -1,7 +1,8 @@
 # rag-eval-harness
 
-Public proof project: a RAG (retrieval-augmented generation) pipeline over RBI (Reserve Bank of India)
-PDFs, plus an evaluation harness that measures it honestly. Owner: Pranjal Kumar Maurya.
+Public proof project for troubleshooting Minecraft Java Edition servers running Paper.
+It combines a retrieval-augmented generation (RAG) pipeline over PaperMC docs with an
+evaluation harness. Owner is Pranjal Kumar Maurya.
 Built module by module; the owner designs each module and must be able to explain every line.
 
 ## Hard rules

@@ -1,7 +1,7 @@
 [project]
 name = "rag-eval"
 version = "0.1.0"
-description = "RAG pipeline over RBI PDFs with an honest, budget-checked evaluation harness."
+description = "PaperMC troubleshooting RAG pipeline for Minecraft Java Edition with budget-checked evaluation."
 authors = [
     { name = "Pranjal Kumar Maurya", email = "workwithpranjal@gmail.com" }
 ]
