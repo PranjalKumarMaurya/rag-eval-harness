@@ -32,6 +32,11 @@ class Document:
     sha256: str
     license: str
 
+    def cache_path(self, raw_dir: Path) -> Path:
+        """Return the document's path in the raw corpus directory."""
+        extension = Path(self.download_url).suffix
+        return raw_dir / f"{self.document_id}{extension}"
+
 
 def load_manifest(path: Path) -> list[Document]:
     """Read a UTF-8 CSV and return validated documents in manifest order."""
@@ -79,6 +84,13 @@ def _verify(document: Document, content: bytes, recovery: str) -> None:
         )
 
 
+def read_verified_file(document: Document, path: Path) -> bytes:
+    """Read a local corpus file and verify its checksum against the manifest."""
+    content = path.read_bytes()
+    _verify(document, content, f"Inspect {path} and remove it before retrying.")
+    return content
+
+
 def _write_atomic(path: Path, content: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path = None
@@ -100,18 +112,16 @@ def download_corpus(
 ) -> Iterator[str]:
     """Materialize the manifest in output_dir and yield a status for each verified file."""
     for document in load_manifest(manifest_path):
-        extension = Path(document.download_url).suffix
-        target = output_dir / f"{document.document_id}{extension}"
+        target = document.cache_path(output_dir)
         try:
             try:
-                content = target.read_bytes()
+                read_verified_file(document, target)
             except FileNotFoundError:
                 content = fetch(document.download_url)
                 _verify(document, content, "Download discarded.")
                 _write_atomic(target, content)
                 yield f"Downloaded {document.document_id}"
             else:
-                _verify(document, content, f"Inspect {target} and remove it before retrying.")
                 yield f"Verified {document.document_id} (skipped download)"
         except (OSError, HTTPException) as error:
             raise CorpusError(f"{document.document_id}: {error}") from error

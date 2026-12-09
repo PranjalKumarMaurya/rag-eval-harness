@@ -1,0 +1,25 @@
+---
+title: Troubleshooting front matter
+---
+
+# Startup
+
+### Launch command
+
+Use the launch script.
+
+```bash
+java -jar example.jar --nogui
+```
+
+### Startup log
+
+{/* spellchecker:off */}
+```
+[08:16:42 ERROR]: Startup failed: café
+        at example.Server.start(Server.java:12)
+{/* spellchecker:off */}
+```
+{/* spellchecker:on */}
+
+Check the stack trace before trying again.
