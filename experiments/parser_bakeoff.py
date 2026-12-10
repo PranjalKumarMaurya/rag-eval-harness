@@ -1,10 +1,13 @@
-"""Parser bake-off for M2: pdfplumber vs pymupdf4llm on 10 pages of the RBI corpus.
+"""Parser bake-off for M2: pdfplumber vs pymupdf4llm on 12 pages of the RBI corpus.
 
 Run with: uv run python experiments/parser_bakeoff.py [--rewrite-doc]
 
-1. Picks 10 pages from data/raw and saves them to experiments/bakeoff_pages.json. Reruns reuse
-   that file; delete it to reselect. pdfplumber's find_tables() and extract_words() decide:
-   - 5 TABLE pages: most tables first, at most 2 per document;
+1. Picks 12 pages from data/raw and saves them to experiments/bakeoff_pages.json. Reruns reuse
+   that file; delete it to reselect. pdfplumber's find_tables() and extract_words() decide.
+   A "data table" has at least 2 rows with a filled cell; an "empty table" has no filled cell.
+   - 5 TABLE pages: most data tables first, at most 2 per document, never a FORM page;
+   - 2 FORM pages: at least 80% of the page's tables empty (blank forms of character boxes),
+     most empty tables first, at most 1 per document;
    - 5 TEXT pages: no tables, most words first, at most 1 per document, never pages 1-2;
    ties go to the lower document_id, then the lower page.
 2. Writes runs/bakeoff/<document_id>_p<page>/ with page.png (150 dpi), pdfplumber.md,
@@ -43,9 +46,13 @@ OUT_DIR = ROOT / "runs" / "bakeoff"
 RESULTS_DOC = ROOT / "docs" / "results" / "m2-parser-bakeoff.md"
 
 TABLE_PAGES = 5
+FORM_PAGES = 2
 TEXT_PAGES = 5
 MAX_TABLE_PAGES_PER_DOCUMENT = 2
+MAX_FORM_PAGES_PER_DOCUMENT = 1
 MAX_TEXT_PAGES_PER_DOCUMENT = 1
+MIN_FILLED_ROWS = 2  # a data table has at least this many rows with a filled cell
+FORM_EMPTY_SHARE = 0.8  # a form page has at least this share of its tables empty
 FIRST_TEXT_PAGE = 3  # pages 1-2 of each direction are the cover and contents
 DPI = 150
 
@@ -61,17 +68,26 @@ class PageStats:
     document_id: str
     page: int
     tables: int
+    empty_tables: int
+    data_tables: int
     words: int
+
+    @property
+    def is_form(self) -> bool:
+        """Whether at least FORM_EMPTY_SHARE of the page's tables are empty."""
+        return self.tables > 0 and self.empty_tables / self.tables >= FORM_EMPTY_SHARE
 
 
 @dataclass(frozen=True)
 class Pick:
-    """One page chosen for the bake-off; kind is "table" or "text"."""
+    """One page chosen for the bake-off; kind is "table", "form" or "text"."""
 
     document_id: str
     page: int
     kind: str
     tables: int
+    empty_tables: int
+    data_tables: int
     words: int
 
     @property
@@ -91,6 +107,7 @@ class Metrics:
     chars: int
     words: int
     tables: int
+    empty_tables: int
     cells: int
     word_recall: float
 
@@ -98,13 +115,26 @@ class Metrics:
 # --- page selection --------------------------------------------------------------------------
 
 
+def filled_rows(rows: list[list[str | None]] | list[list[str]]) -> int:
+    """Table rows -> how many have at least one cell with visible text (0 means empty table)."""
+    return sum(any((cell or "").strip() for cell in row) for row in rows)
+
+
 def scan_document(path: Path, document_id: str) -> list[PageStats]:
-    """PDF path -> pdfplumber's table and word count for every page."""
+    """PDF path -> pdfplumber's table counts (all, empty, data) and word count for every page."""
     stats: list[PageStats] = []
     with pdfplumber.open(path) as pdf:
         for number, page in enumerate(pdf.pages, start=1):
+            filled = [filled_rows(table.extract()) for table in page.find_tables()]
             stats.append(
-                PageStats(document_id, number, len(page.find_tables()), len(page.extract_words()))
+                PageStats(
+                    document_id,
+                    number,
+                    tables=len(filled),
+                    empty_tables=sum(count == 0 for count in filled),
+                    data_tables=sum(count >= MIN_FILLED_ROWS for count in filled),
+                    words=len(page.extract_words()),
+                )
             )
             page.close()  # drop the page's cached characters; 2,641 pages would pile up
     return stats
@@ -118,23 +148,31 @@ def take(ranked: list[PageStats], kind: str, count: int, per_document: int) -> l
         if len(picks) == count:
             break
         if taken[stats.document_id] < per_document:
-            picks.append(Pick(stats.document_id, stats.page, kind, stats.tables, stats.words))
+            picks.append(Pick(kind=kind, **asdict(stats)))
             taken[stats.document_id] += 1
     return picks
 
 
 def select_pages(stats: list[PageStats]) -> list[Pick]:
-    """Every page's stats -> the TABLE picks, then the TEXT picks (rules in the docstring)."""
+    """Every page's stats -> the TABLE, FORM and TEXT picks (rules in the docstring)."""
+    # A form page can also hold a data table (rbi-13164 p51 has a timings grid). Form wins, so
+    # the three types never overlap and blank-box pages never enter the TABLE sample.
     table_pages = sorted(
-        (page for page in stats if page.tables > 0),
-        key=lambda page: (-page.tables, page.document_id, page.page),
+        (page for page in stats if page.data_tables > 0 and not page.is_form),
+        key=lambda page: (-page.data_tables, page.document_id, page.page),
+    )
+    form_pages = sorted(
+        (page for page in stats if page.is_form),
+        key=lambda page: (-page.empty_tables, page.document_id, page.page),
     )
     text_pages = sorted(
         (page for page in stats if page.tables == 0 and page.page >= FIRST_TEXT_PAGE),
         key=lambda page: (-page.words, page.document_id, page.page),
     )
-    return take(table_pages, "table", TABLE_PAGES, MAX_TABLE_PAGES_PER_DOCUMENT) + take(
-        text_pages, "text", TEXT_PAGES, MAX_TEXT_PAGES_PER_DOCUMENT
+    return (
+        take(table_pages, "table", TABLE_PAGES, MAX_TABLE_PAGES_PER_DOCUMENT)
+        + take(form_pages, "form", FORM_PAGES, MAX_FORM_PAGES_PER_DOCUMENT)
+        + take(text_pages, "text", TEXT_PAGES, MAX_TEXT_PAGES_PER_DOCUMENT)
     )
 
 
@@ -148,7 +186,11 @@ def load_or_select(document_ids: list[str]) -> dict[str, Any]:
     for document_id in document_ids:
         pages = scan_document(RAW_DIR / f"{document_id}.pdf", document_id)
         tables = sum(page.tables for page in pages)
-        print(f"Scanned {document_id}: {len(pages)} pages, {tables} tables", flush=True)
+        empty = sum(page.empty_tables for page in pages)
+        print(
+            f"Scanned {document_id}: {len(pages)} pages, {tables} tables ({empty} empty)",
+            flush=True,
+        )
         stats.extend(pages)
 
     selection = {
@@ -263,6 +305,7 @@ def measure(pick: Pick, library: str, markdown: str, reference: set[str]) -> Met
         chars=len(markdown),
         words=len(output_words),
         tables=len(tables),
+        empty_tables=sum(filled_rows(table) == 0 for table in tables),
         cells=sum(len(row) for table in tables for row in table),
         word_recall=len(reference & set(output_words)) / len(reference),
     )
@@ -319,7 +362,17 @@ def markdown_table(header: list[str], rows: list[list[str]]) -> str:
 
 def metrics_table(metrics: list[Metrics]) -> str:
     """Metrics -> the per-page Markdown table that is printed and put in the results doc."""
-    header = ["page", "type", "library", "chars", "words", "tables", "cells", "word recall"]
+    header = [
+        "page",
+        "type",
+        "library",
+        "chars",
+        "words",
+        "tables",
+        "empty tables",
+        "cells",
+        "word recall",
+    ]
     rows = [
         [
             f"{row.document_id}_p{row.page}",
@@ -328,6 +381,7 @@ def metrics_table(metrics: list[Metrics]) -> str:
             str(row.chars),
             str(row.words),
             str(row.tables),
+            str(row.empty_tables),
             str(row.cells),
             f"{row.word_recall:.1%}",
         ]
@@ -339,7 +393,7 @@ def metrics_table(metrics: list[Metrics]) -> str:
 def results_doc(selection: dict[str, Any], picks: list[Pick], metrics: str) -> str:
     """Selection, picks and the metrics table -> the results doc, scoring sheet left empty."""
     page_list = markdown_table(
-        ["page", "type", "document", "page no.", "pdfplumber tables", "pdfplumber words"],
+        ["page", "type", "document", "page no.", "tables", "empty", "data tables", "words"],
         [
             [
                 pick.label,
@@ -347,6 +401,8 @@ def results_doc(selection: dict[str, Any], picks: list[Pick], metrics: str) -> s
                 pick.document_id,
                 str(pick.page),
                 str(pick.tables),
+                str(pick.empty_tables),
+                str(pick.data_tables),
                 str(pick.words),
             ]
             for pick in picks
@@ -360,13 +416,14 @@ def results_doc(selection: dict[str, Any], picks: list[Pick], metrics: str) -> s
             "pymupdf4llm tables intact?",
             "reading order ok (each)?",
             "words lost (each)?",
+            "form: empty boxes dropped or kept as noise? (each)",
             "notes",
         ],
-        [[pick.label, pick.kind, "", "", "", "", ""] for pick in picks],
+        [[pick.label, pick.kind, "", "", "", "", "", ""] for pick in picks],
     )
     return f"""# M2 parser bake-off: pdfplumber vs pymupdf4llm
 
-Which library should parse the RBI Master Directions? This compares both on the same 10 pages.
+Which library should parse the RBI Master Directions? This compares both on the same 12 pages.
 Generated by `experiments/parser_bakeoff.py` on {date.today().isoformat()}; the scoring sheet and
 the decision are filled in by hand.
 
@@ -388,10 +445,18 @@ next to `pdfplumber.md`, `pymupdf4llm.md` and `reference.txt` (the recall refere
 ## Pages
 
 Scanned {selection["pages_scanned"]} pages of {selection["documents"]} directions with
-{selection["selected_with"]}. TABLE pages: the most tables per `find_tables()`, at most 2 per
-document. TEXT pages: no tables and the most words per `extract_words()`, at most 1 per document,
-skipping each document's pages 1-2 (cover and contents). Ties go to the lower document_id, then
-the lower page. The list is saved in `experiments/bakeoff_pages.json`.
+{selection["selected_with"]}, counting per page the tables `find_tables()` detects, the **empty**
+ones (no cell with text) and the **data tables** (at least 2 rows with a cell with text).
+
+- TABLE pages: the most data tables, at most 2 per document; empty tables are ignored, and a
+  page that qualifies as FORM is never a TABLE page.
+- FORM pages: at least 80% of the detected tables empty (blank forms of character boxes), the
+  most empty tables first, at most 1 per document.
+- TEXT pages: no tables and the most words per `extract_words()`, at most 1 per document,
+  skipping each document's pages 1-2 (cover and contents).
+
+Ties go to the lower document_id, then the lower page. The list is saved in
+`experiments/bakeoff_pages.json`. The counts below are pdfplumber's, at selection time.
 
 {page_list}
 
@@ -402,6 +467,8 @@ the lower page. The list is saved in `experiments/bakeoff_pages.json`.
   normalisation and casefolding, so Markdown markup never counts.
 - **tables / cells**: pipe tables in the output and every cell in them (header row included),
   counted by one shared Markdown-table parser for both libraries.
+- **empty tables**: tables in the output with no filled cell, such as a row of blank form
+  boxes rendered as a table. They count in "tables" too.
 - **word recall**: the share of the distinct words in PyMuPDF's plain `get_text()` that also
   appear in the output.
 
@@ -411,14 +478,14 @@ Known biases in these numbers:
 
 - The recall reference is PyMuPDF's own text extraction, which pymupdf4llm is built on, so
   recall favours pymupdf4llm.
-- TABLE pages were chosen by pdfplumber's own table detector, so they are pages where
+- TABLE and FORM pages were chosen by pdfplumber's own table detector, so they are pages where
   pdfplumber already sees tables.
 - Recall compares distinct words, so a repeated word that is lost once is not counted.
 
 ## Scoring sheet
 
 One row per page, after comparing `page.png` with both outputs. For "(each)" columns, note
-pdfplumber / pymupdf4llm.
+pdfplumber / pymupdf4llm. The "form" column is for form rows only.
 
 {scoring}
 
@@ -458,7 +525,10 @@ def main(argv: list[str] | None = None) -> int:
     picks = [Pick(**page) for page in selection["pages"]]
     print("Pages:")
     for pick in picks:
-        counts = f"{pick.tables} tables, {pick.words} words"
+        counts = (
+            f"{pick.tables} tables, {pick.empty_tables} empty, {pick.data_tables} data, "
+            f"{pick.words} words"
+        )
         print(f"  {pick.document_id} page {pick.page} ({pick.kind}: {counts})")
 
     metrics = [row for pick in picks for row in run_page(pick)]

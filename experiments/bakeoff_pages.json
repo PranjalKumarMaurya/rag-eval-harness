@@ -4,45 +4,75 @@
   "pages_scanned": 2641,
   "pages": [
     {
-      "document_id": "rbi-13164",
-      "page": 51,
+      "document_id": "rbi-13319",
+      "page": 11,
       "kind": "table",
-      "tables": 52,
-      "words": 149
-    },
-    {
-      "document_id": "rbi-13164",
-      "page": 50,
-      "kind": "table",
-      "tables": 12,
-      "words": 167
+      "tables": 6,
+      "empty_tables": 0,
+      "data_tables": 6,
+      "words": 232
     },
     {
       "document_id": "rbi-13400",
       "page": 77,
       "kind": "table",
       "tables": 7,
+      "empty_tables": 0,
+      "data_tables": 6,
       "words": 142
     },
     {
-      "document_id": "rbi-13319",
-      "page": 11,
+      "document_id": "rbi-13143",
+      "page": 116,
       "kind": "table",
-      "tables": 6,
-      "words": 232
+      "tables": 5,
+      "empty_tables": 0,
+      "data_tables": 5,
+      "words": 239
     },
     {
-      "document_id": "rbi-13400",
-      "page": 35,
+      "document_id": "rbi-13167",
+      "page": 11,
       "kind": "table",
-      "tables": 6,
-      "words": 198
+      "tables": 5,
+      "empty_tables": 0,
+      "data_tables": 5,
+      "words": 311
+    },
+    {
+      "document_id": "rbi-13399",
+      "page": 30,
+      "kind": "table",
+      "tables": 5,
+      "empty_tables": 0,
+      "data_tables": 5,
+      "words": 338
+    },
+    {
+      "document_id": "rbi-13164",
+      "page": 51,
+      "kind": "form",
+      "tables": 52,
+      "empty_tables": 51,
+      "data_tables": 1,
+      "words": 149
+    },
+    {
+      "document_id": "rbi-13161",
+      "page": 64,
+      "kind": "form",
+      "tables": 1,
+      "empty_tables": 1,
+      "data_tables": 0,
+      "words": 63
     },
     {
       "document_id": "rbi-13152",
       "page": 26,
       "kind": "text",
       "tables": 0,
+      "empty_tables": 0,
+      "data_tables": 0,
       "words": 458
     },
     {
@@ -50,6 +80,8 @@
       "page": 49,
       "kind": "text",
       "tables": 0,
+      "empty_tables": 0,
+      "data_tables": 0,
       "words": 452
     },
     {
@@ -57,6 +89,8 @@
       "page": 61,
       "kind": "text",
       "tables": 0,
+      "empty_tables": 0,
+      "data_tables": 0,
       "words": 449
     },
     {
@@ -64,6 +98,8 @@
       "page": 13,
       "kind": "text",
       "tables": 0,
+      "empty_tables": 0,
+      "data_tables": 0,
       "words": 442
     },
     {
@@ -71,6 +107,8 @@
       "page": 14,
       "kind": "text",
       "tables": 0,
+      "empty_tables": 0,
+      "data_tables": 0,
       "words": 433
     }
   ]
