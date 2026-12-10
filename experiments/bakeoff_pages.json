@@ -1,0 +1,77 @@
+{
+  "selected_with": "pdfplumber 0.11.11",
+  "documents": 37,
+  "pages_scanned": 2641,
+  "pages": [
+    {
+      "document_id": "rbi-13164",
+      "page": 51,
+      "kind": "table",
+      "tables": 52,
+      "words": 149
+    },
+    {
+      "document_id": "rbi-13164",
+      "page": 50,
+      "kind": "table",
+      "tables": 12,
+      "words": 167
+    },
+    {
+      "document_id": "rbi-13400",
+      "page": 77,
+      "kind": "table",
+      "tables": 7,
+      "words": 142
+    },
+    {
+      "document_id": "rbi-13319",
+      "page": 11,
+      "kind": "table",
+      "tables": 6,
+      "words": 232
+    },
+    {
+      "document_id": "rbi-13400",
+      "page": 35,
+      "kind": "table",
+      "tables": 6,
+      "words": 198
+    },
+    {
+      "document_id": "rbi-13152",
+      "page": 26,
+      "kind": "text",
+      "tables": 0,
+      "words": 458
+    },
+    {
+      "document_id": "rbi-13399",
+      "page": 49,
+      "kind": "text",
+      "tables": 0,
+      "words": 452
+    },
+    {
+      "document_id": "rbi-13140",
+      "page": 61,
+      "kind": "text",
+      "tables": 0,
+      "words": 449
+    },
+    {
+      "document_id": "rbi-13155",
+      "page": 13,
+      "kind": "text",
+      "tables": 0,
+      "words": 442
+    },
+    {
+      "document_id": "rbi-13160",
+      "page": 14,
+      "kind": "text",
+      "tables": 0,
+      "words": 433
+    }
+  ]
+}
