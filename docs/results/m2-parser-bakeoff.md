@@ -118,3 +118,8 @@ pdfplumber / pymupdf4llm. The "form" column is for form rows only.
 | rbi-13160_p14  | text  |                           |                            |                          |                    |                                                    |       |
 
 ## Decision
+Decision (2026-12-11): pymupdf4llm. Visual check of all 12 pages: its tables kept every row,
+column and label (e.g. rbi-13399 p30, Tables 9 and 10), while pdfplumber split or dropped
+headers and columns. Text pages: tie. Known gap: on rbi-13167 p11 and rbi-13319 p11 some
+tables come out as text, with no words lost (100% recall). Trade-off accepted: AGPL licence,
+onnxruntime dependency.
