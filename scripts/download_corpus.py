@@ -1,4 +1,4 @@
-"""Download and verify the PaperMC corpus."""
+"""Download the RBI Master Direction PDFs in data/manifest.csv and verify their checksums."""
 
 import sys
 from pathlib import Path
