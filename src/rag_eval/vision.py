@@ -25,10 +25,12 @@ from rag_eval.llm import (
 )
 from rag_eval.parsing import (
     MATCH_RATIO,
+    WRONG_SCRIPT,
     PageRecord,
     ParsedDocument,
     damage,
     has_table,
+    is_doubled,
     markdown_table,
     normalise,
     strip_glued_headers,
@@ -45,8 +47,8 @@ MAX_IMAGE_TOKENS = 4_784  # the API shrinks a larger image to this; A4 passes it
 MIN_RECALL = 0.98
 # Change it whenever the check changes. Version 1 counted "10years" as one word and glued
 # neighbouring PDF spans together, so it rejected right answers. Version 2 fixed that. Version 3
-# also requires every number.
-GUARD_VERSION = "m2-guard-v3"
+# also requires every number outside the formulas, and version 4 every number on the page.
+GUARD_VERSION = "m2-guard-v4"
 MAX_ERRORS_IN_A_ROW = 3  # then stop calling: the key, the credit or the service is the problem
 
 SYSTEM = """\
@@ -102,6 +104,7 @@ LADDER = (
 
 _WORD = re.compile(r"\d+|[^\W\d_]+")  # a run of digits or a run of letters, never both
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")  # "0.5" is one number; "1,000" is 1 and 000 on both sides
+_MATH_DIGITS = re.compile(r"[\U0001d7ce-\U0001d7ff]{3,}")  # two equal digits may be a real 11 or 55
 # What must not vanish between two digits: "3*2" is not 32, "1<sup>2</sup>" and "1²" are not 12.
 _DIGIT_GAP = re.compile(
     r"(?<=\d)(?:[*_~]|</?\w+>)+(?=[\d.])|(?<=\d)(?=[\u00b2\u00b3\u00b9\u2070-\u209f])"
@@ -194,35 +197,58 @@ def page_blocks(content: bytes, page: int) -> list[dict]:
         return doc[page - 1].get_text("dict")["blocks"]
 
 
-def reference_text(blocks: list[dict], repeated: set[str]) -> str:
-    """A page's text blocks and its document's boilerplate -> the plain text an answer must keep.
+def _page_lines(blocks: list[dict], repeated: set[str]) -> list[list[dict]]:
+    """A page's text blocks and its document's boilerplate -> the spans of each line cleaning keeps.
 
-    Formula tokens are excluded by font: a span whose font name contains "Math" (Cambria Math in
-    this corpus) is left out, because the text layer has its letters wrong. Lines that cleaning
-    removed are left out too: the repeated header, and the page number (the line with the lowest
-    baseline, if it is a bare number; a tall formula's box can reach below it). Spans and lines are
-    joined with spaces: "1-1" followed by a superscript "2" is not the number 12.
+    Left out are the repeated header and the page number: the line with the lowest baseline, if it
+    is a bare number (a tall formula's box can reach below it).
     """
     lines = []
     for line in (line for block in blocks for line in block.get("lines", [])):
-        everything = "".join(span["text"] for span in line["spans"]).strip()
-        prose = " ".join(span["text"] for span in line["spans"] if "Math" not in span["font"])
-        if everything and normalise(everything) not in repeated:
+        text = "".join(span["text"] for span in line["spans"]).strip()
+        if text and normalise(text) not in repeated:
             baseline = max(span["origin"][1] for span in line["spans"])
-            lines.append((baseline, everything, prose))
+            lines.append((baseline, text, line["spans"]))
     if lines:
-        lowest = max(lines)
+        lowest = max(lines, key=lambda line: line[:2])
         if _BARE_NUMBER.fullmatch(lowest[1]):
             lines.remove(lowest)
-    return "\n".join(prose for _, _, prose in lines)
+    return [spans for _, _, spans in lines]
+
+
+def _join(lines: list[list[dict]], math_font: bool) -> str:
+    """Lines of spans -> the text of those inside, or outside, a math font.
+
+    Spans are joined with spaces: "1-1" followed by a superscript "2" is not the number 12.
+    """
+    return "\n".join(
+        " ".join(span["text"] for span in spans if ("Math" in span["font"]) == math_font)
+        for spans in lines
+    )
+
+
+def build_reference(blocks: list[dict], headers: tuple[str, ...] = ()) -> Reference:
+    """A page's text blocks and its document's boilerplate -> what an answer must keep.
+
+    The words come from outside the formulas, because the text layer has a formula's letters wrong.
+    A formula is told by its font, whose name contains "Math" (Cambria Math in this corpus).
+
+    The numbers come from the whole page. If formula numbers were left out here, a copy in a formula
+    of the answer could stand in for a number lost from a sentence. Two things in a math font are
+    not real numbers: a doubled run of digits (50 stored as 5555), and large brackets, which the
+    PDFs store as Malayalam digits.
+    """
+    lines = _page_lines(blocks, {normalise(strip_markup(header)) for header in headers})
+    prose = _join(lines, math_font=False)
+    formulas = WRONG_SCRIPT.sub(" ", _join(lines, math_font=True))
+    formulas = _MATH_DIGITS.sub(lambda run: " " if is_doubled(run[0]) else run[0], formulas)
+    return Reference(words(prose), numbers(prose) + numbers(formulas), headers)
 
 
 def page_reference(content: bytes, page: int, parsed: ParsedDocument) -> Reference:
     """PDF bytes, a 1-based page number and its parsed document -> what an answer must keep."""
     headers = tuple(pattern for pattern, _ in parsed.cleaning.patterns)
-    repeated = {normalise(strip_markup(header)) for header in headers}
-    text = reference_text(page_blocks(content, page), repeated)
-    return Reference(words(text), numbers(text), headers)
+    return build_reference(page_blocks(content, page), headers)
 
 
 def word_recall(text: str, reference: Counter[str]) -> float:
@@ -240,7 +266,8 @@ def rejection(output: str, stop_reason: str, reference: Reference) -> str | None
     """A model's answer -> why it cannot be used, or None if it passes the guard.
 
     Words may differ a little (MIN_RECALL), because a parser joins and splits them. Numbers may not:
-    each one outside the formulas must be in the answer at least as often as on the page.
+    each one, in a sentence, a table or a formula, must be in the answer at least as often as on
+    the page. An extra number, or two that swapped places, is not noticed.
     """
     if stop_reason != "end_turn":
         return f"the model stopped early ({stop_reason})"
@@ -681,9 +708,9 @@ vision hold a Markdown table.
 - **page**: the whole page becomes plain text, only if it has no Markdown table and its plain text
   is sound.
 - **vision**: a model reread the page image. Its answer is accepted only if it has no damage and
-  keeps at least {MIN_RECALL:.0%} of the words and every number in the PDF's plain text. Text set in
-  a math font is left out of that check, so **it does not prove that a formula is right**. The
-  steps, each tried only if the guard rejected the answer before it: {steps}.
+  keeps every number on the page and at least {MIN_RECALL:.0%} of the words outside formulas. The
+  letters and the layout of a formula are not checked, so **it does not prove that a formula is
+  right**. The steps, each tried only if the guard rejected the answer before it: {steps}.
 - **flagged**: still damaged; the text from the rung before is kept.
 
 {_spend([attempt.entry for attempt in result.attempts], ledger)}
@@ -698,8 +725,9 @@ the first on the list of steps is used.
 **Finding.** Escalation showed identical failures across models, so the check was wrong. Guard v1
 took `10years` as one word, and it glued a superscript to the number before it (1-1² became `1-12`).
 Guard v2 splits digits from letters and joins the PDF's text spans with spaces. The limit of
-{MIN_RECALL:.0%} did not change. Guard v3 adds a second check: every number outside the formulas
-must be in the answer at least as often as on the page.
+{MIN_RECALL:.0%} did not change. Guard v3 added a second check: every number outside the formulas
+must be in the answer at least as often as on the page. Guard v4 counts the numbers in formulas too,
+so that a copy in a formula cannot stand in for a number lost from the text.
 
 ### Flagged pages
 

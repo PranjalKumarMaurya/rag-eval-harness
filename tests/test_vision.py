@@ -19,12 +19,11 @@ from rag_eval.vision import (
     LADDER,
     MAX_OUTPUT_TOKENS,
     PROMPTS,
-    Reference,
     VisionCache,
+    build_reference,
     escalate,
     estimate,
     numbers,
-    reference_text,
     rejection,
     render_repair_section,
     vision_client,
@@ -172,36 +171,33 @@ def test_a_bad_answer_is_rejected_flagged_and_the_page_keeps_its_text(
     assert reason in why
 
 
-def text_block(*lines: list[str], font: str = "Arial") -> list[dict]:
-    """Lines, each a list of span texts -> the blocks PyMuPDF would give, one line below another."""
-    return [
-        {
-            "lines": [
-                {"spans": [{"font": font, "text": text, "origin": (0, y)} for text in spans]}
-                for y, spans in enumerate(lines)
-            ]
-        }
-    ]
+def text_block(*lines: list[str | tuple[str, str]]) -> list[dict]:
+    """Lines, each a list of span texts -> the blocks PyMuPDF would give, one line below another.
+
+    A span is its text, in Arial, or a pair of font and text.
+    """
+
+    def span(item: str | tuple[str, str], y: int) -> dict:
+        font, text = ("Arial", item) if isinstance(item, str) else item
+        return {"font": font, "text": text, "origin": (0, y)}
+
+    return [{"lines": [{"spans": [span(i, y) for i in line]} for y, line in enumerate(lines)]}]
 
 
-def reference_for(*lines: list[str]) -> Reference:
-    """Lines of span texts -> the reference a page with those lines would have."""
-    text = reference_text(text_block(*lines), set())
-    return Reference(words(text), numbers(text))
+def math(text: str) -> tuple[str, str]:
+    """Text -> a span in the corpus's formula font."""
+    return ("CambriaMath", text)
 
 
-def test_reference_text_leaves_out_formulas_header_and_page_number():
-    def line(y: float, *spans: tuple[str, str]) -> dict:
-        return {"spans": [{"font": f, "text": t, "origin": (0, y)} for f, t in spans]}
-
-    blocks = [
-        {"lines": [line(40, ("Arial", "Directions, 2026"))]},
-        {"type": 1},  # an image block has no lines
-        # The formula's box reaches below the page number, but its baseline does not.
-        {"lines": [line(790, ("Arial", "where "), ("CambriaMath", "KK"), ("Arial", " is 35"))]},
-        {"lines": [line(800, ("Arial", "47"))]},
-    ]
-    assert reference_text(blocks, {"Directions, #"}).split() == ["where", "is", "35"]
+def test_reference_leaves_out_formula_words_header_and_page_number():
+    header, formula, number = text_block(
+        ["Directions, 2026"], ["where ", math("KK"), " is 35"], ["47"]
+    )[0]["lines"]
+    # An image block has no lines. The formula comes last, but the page number is lower on the page.
+    blocks = [{"lines": [header]}, {"type": 1}, {"lines": [number]}, {"lines": [formula]}]
+    reference = build_reference(blocks, ("_Directions, #_",))
+    assert reference.words == words("where is 35")
+    assert reference.numbers == {"35": 1}
 
 
 def test_digits_and_letters_glued_together_match_the_same_text_with_a_space():
@@ -211,10 +207,10 @@ def test_digits_and_letters_glued_together_match_the_same_text_with_a_space():
 
 
 def test_neighbouring_spans_and_lines_do_not_merge_their_digits():
-    superscript = words(reference_text(text_block(["(1-1", "2", ")"]), set()))
+    superscript = build_reference(text_block(["(1-1", "2", ")"])).words
     assert superscript == words("(1-1^2)")
     assert "12" not in superscript
-    assert words(reference_text(text_block(["43"], ["75 crore"]), set())) == words("43 75 crore")
+    assert build_reference(text_block(["43"], ["75 crore"])).words == words("43 75 crore")
 
 
 @pytest.mark.parametrize(
@@ -239,17 +235,47 @@ LONG = " ".join([PROSE] * 20)  # 280 words, so one wrong number is far above 98%
     ("answer", "reason"),
     [
         ("30 per cent, 4 and 4, or 0.5", None),
-        ("30 per cent, 4 and 4, or 0.5, or 7", None),  # formulas may add numbers of their own
+        ("30 per cent, 4 and 4, or 0.5, or 7", None),  # a fraction may be missing from the PDF
         ("35 per cent, 4 and 4, or 0.5", "numbers missing: 30 ×1"),
         ("30 per cent, 4 and, or 0.5", "numbers missing: 4 ×1"),  # both 4s must be there
         ("30 per cent, 4 and 4, or 5.0", "numbers missing: 0.5 ×1"),
     ],
 )
-def test_every_number_outside_formulas_must_be_in_the_answer(answer, reason):
-    reference = reference_for([LONG], ["30 per cent, 4 and 4, or 0.5"], ["end"])
+def test_every_number_in_the_text_must_be_in_the_answer(answer, reason):
+    reference = build_reference(text_block([LONG], ["30 per cent, 4 and 4, or 0.5"], ["end"]))
     answer = f"{LONG} {answer} end"
     assert word_recall(answer, reference.words) >= 0.98
     assert rejection(answer, "end_turn", reference) == reason
+
+
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        ("The weight is 5 per cent. $RW = 5 * 0.929$", None),
+        # The 5 in the formula must not stand in for the one the sentence lost.
+        ("The weight is 6 per cent. $RW = 5 * 0.929$", "numbers missing: 5 ×1"),
+        ("The weight is 5 per cent. $RW = 5 * 0.992$", "numbers missing: 0.929 ×1"),
+    ],
+)
+def test_a_formula_number_is_counted_on_both_sides(answer, reason):
+    blocks = text_block([LONG], ["The weight is 5 per cent."], [math("RRRR= 5 ∗0.929")], ["end"])
+    assert rejection(f"{LONG} {answer} end", "end_turn", build_reference(blocks)) == reason
+
+
+def test_a_formula_set_in_the_body_font_may_be_answered_in_latex():
+    # As on rbi-13159 p151. Stripping LaTeX from the answer before counting would reject this.
+    blocks = text_block([LONG], ["MT = 1 + 0.8(ML - 1)"], ["end"])
+    answer = f"{LONG}\n\n$$M_T = 1 + 0.8(M_L - 1)$$\n\nend"
+    assert rejection(answer, "end_turn", build_reference(blocks)) is None
+
+
+def test_doubled_digits_and_misencoded_brackets_are_not_required():
+    def bold(digits: str) -> str:
+        return "".join(chr(0x1D7CE + int(digit)) for digit in digits)
+
+    # rbi-13399 p83 stores the bold amount 50.10 as 5555. 1111, and brackets as Malayalam digits.
+    blocks = text_block([math(f"= ₹{bold('5555')}. {bold('1111')}")], [math("\u0d6b1 − 11\u0d6f")])
+    assert build_reference(blocks).numbers == {"1": 1, "11": 1}
 
 
 def test_a_changed_number_sends_the_page_up_the_ladder(cache, make_client, fake_provider):
@@ -268,7 +294,7 @@ def test_a_changed_number_sends_the_page_up_the_ladder(cache, make_client, fake_
 def test_a_missing_table_row_still_fails_the_guard():
     rows = [("<= 1 year", "0.5"), ("> 1 year, <= 3 years", "2"), ("> 3 years, <= 5 years", "4")]
     rows += [("> 5 years, <= 10 years", "6"), ("> 10 years", "12"), ("All others", "15")]
-    reference = reference_for([PROSE], *([a, b] for a, b in rows))
+    reference = build_reference(text_block([PROSE], *([a, b] for a, b in rows)))
     table = [f"|{a.replace(' year', 'year')}|{b}|" for a, b in rows]  # glued, as the parser does
     assert rejection("\n".join([PROSE, *table]), "end_turn", reference) is None
     for gone in range(len(table)):

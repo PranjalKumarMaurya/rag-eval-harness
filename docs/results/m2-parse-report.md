@@ -95,9 +95,9 @@ letter is doubled; a Hindi word with a foreign letter inside.
 - **page**: the whole page becomes plain text, only if it has no Markdown table and its plain text
   is sound.
 - **vision**: a model reread the page image. Its answer is accepted only if it has no damage and
-  keeps at least 98% of the words and every number in the PDF's plain text. Text set in
-  a math font is left out of that check, so **it does not prove that a formula is right**. The
-  steps, each tried only if the guard rejected the answer before it: claude-haiku-5-5 with m2-formula-v1 (150 dpi); claude-haiku-5-5 with m2-formula-v2 (200 dpi); claude-sonnet-5-5 with m2-formula-v2 (200 dpi).
+  keeps every number on the page and at least 98% of the words outside formulas. The
+  letters and the layout of a formula are not checked, so **it does not prove that a formula is
+  right**. The steps, each tried only if the guard rejected the answer before it: claude-haiku-5-5 with m2-formula-v1 (150 dpi); claude-haiku-5-5 with m2-formula-v2 (200 dpi); claude-sonnet-5-5 with m2-formula-v2 (200 dpi).
 - **flagged**: still damaged; the text from the rung before is kept.
 
 API calls of the runs that gave these answers, from the spend ledger:
@@ -108,7 +108,7 @@ API calls of the runs that gave these answers, from the spend ledger:
 
 ### Verdicts, then and now
 
-41 answers to 37 pages. Accepted when answered: 35. Accepted by the current guard, m2-guard-v3: 41.
+41 answers to 37 pages. Accepted when answered: 35. Accepted by the current guard, m2-guard-v4: 41.
 
 | page | model | prompt | verdict when answered | recall now | missing words now | accepted now | used | cost (USD) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -125,8 +125,9 @@ the first on the list of steps is used.
 **Finding.** Escalation showed identical failures across models, so the check was wrong. Guard v1
 took `10years` as one word, and it glued a superscript to the number before it (1-1² became `1-12`).
 Guard v2 splits digits from letters and joins the PDF's text spans with spaces. The limit of
-98% did not change. Guard v3 adds a second check: every number outside the formulas
-must be in the answer at least as often as on the page.
+98% did not change. Guard v3 added a second check: every number outside the formulas
+must be in the answer at least as often as on the page. Guard v4 counts the numbers in formulas too,
+so that a copy in a formula cannot stand in for a number lost from the text.
 
 ### Flagged pages
 

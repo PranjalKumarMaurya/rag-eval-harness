@@ -41,7 +41,7 @@ _LINE_PREFIX = re.compile(r"\s*(?:(?:[-+>]|\*(?!\*)|#{1,6})\s+)*")
 _REPLACEMENT = "\ufffd"
 # The PDFs store Cambria Math's large symbols (sum, root, brackets, fraction slash) under Malayalam
 # and Sinhala code points. This corpus has no text in those scripts, so any such letter is damage.
-_WRONG_SCRIPT = re.compile(r"[\u0d00-\u0dff]")
+WRONG_SCRIPT = re.compile(r"[\u0d00-\u0dff]")
 _MATH_RUN = re.compile(r"[\U0001d400-\U0001d7ff]+")  # mathematical alphanumerics, such as italic K
 # A Hindi word with a letter of another script inside it, such as the raw layer's broken letterhead.
 _MIXED_HINDI = re.compile(
@@ -266,7 +266,7 @@ def strip_markup(text: str) -> str:
     return _INLINE_MARKUP.sub("", _BREAK.sub(" ", _COMMENT.sub("", text)))
 
 
-def _is_doubled(run: str) -> bool:
+def is_doubled(run: str) -> bool:
     """Whether a run of math letters is nothing but pairs: "KKhh" is, "loss" (one pair) is not."""
     return len(run) % 2 == 0 and run[::2] == run[1::2]
 
@@ -280,8 +280,8 @@ def damage(text: str) -> int:
     bare = strip_markup(text)
     return (
         bare.count(_REPLACEMENT)
-        + len(_WRONG_SCRIPT.findall(bare))
-        + sum(_is_doubled(run) for run in _MATH_RUN.findall(bare))
+        + len(WRONG_SCRIPT.findall(bare))
+        + sum(is_doubled(run) for run in _MATH_RUN.findall(bare))
         + len(_MIXED_HINDI.findall(bare))
     )
 
