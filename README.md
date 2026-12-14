@@ -98,11 +98,14 @@ on a laptop CPU.
 In some formulas both the parser and the PDF's own text layer lose symbols or write wrong letters.
 The script finds these pages and repairs them in steps. It first fixes what it can from the PDF's
 text. Pages that are still damaged go to Claude Haiku 5.5 as a page image plus the current
-Markdown. An answer is accepted only if it has no damaged characters and keeps every number on the
-page, formulas included, and at least 98% of the words outside formulas. A page whose answer is
-rejected gets a stricter prompt with a sharper image, first on Haiku 5.5 and then on Sonnet 5.5. If
-that fails too, the page keeps its text and is marked `flagged`. The check cannot prove that a
-formula is right, because it does not look at its letters or layout.
+Markdown. A guard then checks the answer against the PDF. It must have no damaged characters, at
+least 98% of the words outside formulas, exactly the numbers and letters on the page, and the numbers
+of each printed row in the same order. The guard reads the page by glyph id (the shape that is
+drawn), because the text layer has many formula letters wrong. A page whose answer is rejected gets a
+stricter prompt with a sharper image, first on Haiku 5.5 and then on Sonnet 5.5. If that fails too,
+the page keeps its text and is marked `flagged`. The guard does not check symbols or layout, so it
+cannot prove that a formula is right. `data/guard_overrides.json` lists the places where the PDF
+itself is wrong.
 
 Paid answers are stored in `data/vision_cache.jsonl`, so a rerun on the same PDFs makes no API call
 and needs no key. That file is converted RBI text, so Git ignores it (see [License](#license)). The
@@ -134,7 +137,9 @@ CI runs the same checks on every pull request and on every push to `main` (job `
   - `config.py`: settings from env vars
   - `corpus.py`: corpus locking, manifest validation, and PDF downloads
   - `parsing.py`: PDF pages to cleaned and repaired Markdown records, plus the parse report
-  - `vision.py`: rereads pages with damaged formulas with a vision model, with a guard and a cache
+  - `glyphs.py`: the letters a page really draws, read by glyph id
+  - `guard.py`: checks a model's answer to a page against the PDF
+  - `vision.py`: rereads pages with damaged formulas with a vision model, and keeps the answers
   - `llm/`: the only place that calls paid APIs. It holds the price table, ledger, budget guard and client.
 - `scripts/`: command-line entry points
 - `data/`: corpus sources and manifest, the vision manifest, and gitignored downloads and answers

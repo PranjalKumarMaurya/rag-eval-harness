@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from rag_eval.corpus import CorpusError, Document, load_manifest, read_verified_pdf
+from rag_eval.guard import GuardError, read_overrides
 from rag_eval.llm import Ledger
 from rag_eval.parsing import (
     ParsedDocument,
@@ -52,6 +53,8 @@ def main() -> int:
     ledger = Ledger(root / "runs")
     cache = VisionCache(root / "data" / "vision_cache.jsonl")  # local only: it holds RBI's text
     manifest_path = root / "data" / "vision_manifest.json"
+    overrides = read_overrides(root / "data" / "guard_overrides.json")
+    damage_path = root / "docs" / "results" / "m2-guard-damage.md"
 
     def load_pdf(document: Document) -> bytes:
         return read_verified_pdf(document, raw_dir)
@@ -73,8 +76,8 @@ def main() -> int:
 
         manifest = read_manifest(manifest_path)
         if not args.update_manifest:
-            check_cache(parsed, cache, manifest, load_pdf)
-        cost = estimate(parsed, cache, load_pdf)
+            check_cache(parsed, cache, manifest, load_pdf, overrides)
+        cost = estimate(parsed, cache, load_pdf, overrides)
         print(
             f"Vision estimate: {cost.damaged_pages} damaged pages, {cost.pages_to_send} to send: "
             f"~{cost.input_tokens:,} input + ~{cost.output_tokens:,} output tokens, "
@@ -86,8 +89,8 @@ def main() -> int:
         if cost.pages_to_send and not args.no_vision:
             run_id = f"m2-vision-{datetime.now(UTC).date().isoformat()}"
             client, unavailable = vision_client(ledger, run_id)
-        result = escalate(parsed, cache, load_pdf, client, unavailable)
-    except (CorpusError, ParsingError, ManifestError) as error:
+        result = escalate(parsed, cache, load_pdf, client, unavailable, overrides)
+    except (CorpusError, ParsingError, GuardError, ManifestError) as error:
         print(error, file=sys.stderr)
         return 1
 
@@ -95,7 +98,9 @@ def main() -> int:
     records = [record for document in result.documents for record in document.records]
     sha256 = write_pages(records, pages_path)
     write_manifest(updated_manifest(parsed, result, manifest), manifest_path)
-    report = render_report(stats, sha256, render_repair_section(parsed, result, ledger))
+    damage_test = damage_path.read_text(encoding="utf-8").strip() if damage_path.exists() else ""
+    repair_section = render_repair_section(parsed, result, ledger, overrides, damage_test)
+    report = render_report(stats, sha256, repair_section)
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(report, encoding="utf-8")
 

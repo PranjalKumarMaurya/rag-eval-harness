@@ -11,28 +11,23 @@ import pymupdf
 import pytest
 
 from rag_eval.corpus import Document
+from rag_eval.guard import GUARD_VERSION, Override
 from rag_eval.llm import ProviderError, ProviderResult, TextOutput
 from rag_eval.parsing import Cleaning, PageRecord, ParsedDocument, damage
 from rag_eval.vision import (
-    GUARD_VERSION,
     HAIKU,
     LADDER,
     MAX_OUTPUT_TOKENS,
     PROMPTS,
     ManifestError,
     VisionCache,
-    build_reference,
     check_cache,
     escalate,
     estimate,
-    numbers,
     read_manifest,
-    rejection,
     render_repair_section,
     updated_manifest,
     vision_client,
-    word_recall,
-    words,
     write_manifest,
 )
 
@@ -69,11 +64,12 @@ def cache(tmp_path) -> VisionCache:
 
 @functools.lru_cache  # PyMuPDF gives each PDF a random id, so building it twice changes its hash
 def make_pdf(pages: int) -> bytes:
-    """A PDF with PROSE on each page."""
+    """A PDF with PROSE and a fraction on each page: the truth that the guard checks against."""
     doc = pymupdf.open()
     for _ in range(pages):
         page = doc.new_page(width=595, height=842)
         page.insert_textbox(pymupdf.Rect(72, 100, 523, 200), PROSE, fontsize=11)
+        page.insert_text((72, 220), "4/5", fontsize=11)
     return doc.tobytes()
 
 
@@ -176,135 +172,21 @@ def test_a_bad_answer_is_rejected_flagged_and_the_page_keeps_its_text(
     assert reason in why
 
 
-def text_block(*lines: list[str | tuple[str, str]]) -> list[dict]:
-    """Lines, each a list of span texts -> the blocks PyMuPDF would give, one line below another.
-
-    A span is its text, in Arial, or a pair of font and text.
-    """
-
-    def span(item: str | tuple[str, str], y: int) -> dict:
-        font, text = ("Arial", item) if isinstance(item, str) else item
-        return {"font": font, "text": text, "origin": (0, y)}
-
-    return [{"lines": [{"spans": [span(i, y) for i in line]} for y, line in enumerate(lines)]}]
+def test_an_added_number_sends_the_page_up_the_ladder(cache, make_client, fake_provider):
+    fake_provider.answers = [TextOutput(f"{GOOD} $7$", "end_turn"), TextOutput(GOOD, "end_turn")]
+    result, [record] = run([DAMAGED], cache, make_client())
+    assert [a.reason for a in result.attempts] == ["numbers added: 7 ×1", None]
+    assert record.text == GOOD
 
 
-def math(text: str) -> tuple[str, str]:
-    """Text -> a span in the corpus's formula font."""
-    return ("CambriaMath", text)
-
-
-def test_reference_leaves_out_formula_words_header_and_page_number():
-    header, formula, number = text_block(
-        ["Directions, 2026"], ["where ", math("KK"), " is 35"], ["47"]
-    )[0]["lines"]
-    # An image block has no lines. The formula comes last, but the page number is lower on the page.
-    blocks = [{"lines": [header]}, {"type": 1}, {"lines": [number]}, {"lines": [formula]}]
-    reference = build_reference(blocks, ("_Directions, #_",))
-    assert reference.words == words("where is 35")
-    assert reference.numbers == {"35": 1}
-
-
-def test_digits_and_letters_glued_together_match_the_same_text_with_a_space():
-    assert words("≤ 10years") == words("≤ 10 years")
-    assert words("CET1 capital") == words("CET 1 capital")
-    assert words("1 0 years") != words("10 years")  # digits are never glued or split
-
-
-def test_neighbouring_spans_and_lines_do_not_merge_their_digits():
-    superscript = build_reference(text_block(["(1-1", "2", ")"])).words
-    assert superscript == words("(1-1^2)")
-    assert "12" not in superscript
-    assert build_reference(text_block(["43"], ["75 crore"])).words == words("43 75 crore")
-
-
-@pytest.mark.parametrize(
-    ("text", "expected"),
-    [
-        ("0.5 and 10years", ["0.5", "10"]),
-        ("0.03*2*200*.952", ["0.03", "2", "200", "952"]),  # an asterisk that multiplies
-        ("(1-1<sup>2</sup>)", ["1", "1", "2"]),
-        ("(1-1²)", ["1", "1", "2"]),
-        ("**10** per cent", ["10"]),
-        ("16,17", ["16", "17"]),
-    ],
-)
-def test_numbers_are_read_whole_and_never_merged(text, expected):
-    assert sorted(numbers(text).elements()) == sorted(expected)
-
-
-LONG = " ".join([PROSE] * 20)  # 280 words, so one wrong number is far above 98% recall
-
-
-@pytest.mark.parametrize(
-    ("answer", "reason"),
-    [
-        ("30 per cent, 4 and 4, or 0.5", None),
-        ("30 per cent, 4 and 4, or 0.5, or 7", None),  # a fraction may be missing from the PDF
-        ("35 per cent, 4 and 4, or 0.5", "numbers missing: 30 ×1"),
-        ("30 per cent, 4 and, or 0.5", "numbers missing: 4 ×1"),  # both 4s must be there
-        ("30 per cent, 4 and 4, or 5.0", "numbers missing: 0.5 ×1"),
-    ],
-)
-def test_every_number_in_the_text_must_be_in_the_answer(answer, reason):
-    reference = build_reference(text_block([LONG], ["30 per cent, 4 and 4, or 0.5"], ["end"]))
-    answer = f"{LONG} {answer} end"
-    assert word_recall(answer, reference.words) >= 0.98
-    assert rejection(answer, "end_turn", reference) == reason
-
-
-@pytest.mark.parametrize(
-    ("answer", "reason"),
-    [
-        ("The weight is 5 per cent. $RW = 5 * 0.929$", None),
-        # The 5 in the formula must not stand in for the one the sentence lost.
-        ("The weight is 6 per cent. $RW = 5 * 0.929$", "numbers missing: 5 ×1"),
-        ("The weight is 5 per cent. $RW = 5 * 0.992$", "numbers missing: 0.929 ×1"),
-    ],
-)
-def test_a_formula_number_is_counted_on_both_sides(answer, reason):
-    blocks = text_block([LONG], ["The weight is 5 per cent."], [math("RRRR= 5 ∗0.929")], ["end"])
-    assert rejection(f"{LONG} {answer} end", "end_turn", build_reference(blocks)) == reason
-
-
-def test_a_formula_set_in_the_body_font_may_be_answered_in_latex():
-    # As on rbi-13159 p151. Stripping LaTeX from the answer before counting would reject this.
-    blocks = text_block([LONG], ["MT = 1 + 0.8(ML - 1)"], ["end"])
-    answer = f"{LONG}\n\n$$M_T = 1 + 0.8(M_L - 1)$$\n\nend"
-    assert rejection(answer, "end_turn", build_reference(blocks)) is None
-
-
-def test_doubled_digits_and_misencoded_brackets_are_not_required():
-    def bold(digits: str) -> str:
-        return "".join(chr(0x1D7CE + int(digit)) for digit in digits)
-
-    # rbi-13399 p83 stores the bold amount 50.10 as 5555. 1111, and brackets as Malayalam digits.
-    blocks = text_block([math(f"= ₹{bold('5555')}. {bold('1111')}")], [math("\u0d6b1 − 11\u0d6f")])
-    assert build_reference(blocks).numbers == {"1": 1, "11": 1}
-
-
-def test_a_changed_number_sends_the_page_up_the_ladder(cache, make_client, fake_provider):
-    texts = [f"{LONG} 30 per cent \ufffd"]
-    parsed, _ = make_parsed(texts)
-    doc = pymupdf.open()
-    doc.new_page().insert_textbox(pymupdf.Rect(20, 20, 575, 800), f"{LONG} 30 per cent end")
-    content = doc.tobytes()
-    wrong, right = f"{LONG} 35 per cent end $x$", f"{LONG} 30 per cent end $x$"
-    fake_provider.answers = [TextOutput(wrong, "end_turn"), TextOutput(right, "end_turn")]
-    result = escalate([parsed], cache, lambda document: content, make_client())
-    assert [a.reason for a in result.attempts] == ["numbers missing: 30 ×1", None]
-    assert result.documents[0].records[0].text == right
-
-
-def test_a_missing_table_row_still_fails_the_guard():
-    rows = [("<= 1 year", "0.5"), ("> 1 year, <= 3 years", "2"), ("> 3 years, <= 5 years", "4")]
-    rows += [("> 5 years, <= 10 years", "6"), ("> 10 years", "12"), ("All others", "15")]
-    reference = build_reference(text_block([PROSE], *([a, b] for a, b in rows)))
-    table = [f"|{a.replace(' year', 'year')}|{b}|" for a, b in rows]  # glued, as the parser does
-    assert rejection("\n".join([PROSE, *table]), "end_turn", reference) is None
-    for gone in range(len(table)):
-        kept = table[:gone] + table[gone + 1 :]
-        assert "word recall" in rejection("\n".join([PROSE, *kept]), "end_turn", reference)
+def test_an_override_applies_only_to_the_page_it_names(cache, make_client, fake_provider):
+    fake_provider.answers = [TextOutput(GOOD.replace("quarter", "year"), "end_turn")]
+    override = Override("rbi-90001", 2, "quarter", "year", "r", "A. Person", "2026-12-15")
+    parsed, content = make_parsed([DAMAGED, DAMAGED])
+    result = escalate(
+        [parsed], cache, lambda document: content, make_client(), overrides=[override]
+    )
+    assert [record.repair for record in result.documents[0].records] == ["flagged", "vision"]
 
 
 def test_a_header_copied_into_the_answer_is_cut_before_the_check_and_from_the_page(
@@ -317,11 +199,6 @@ def test_a_header_copied_into_the_answer_is_cut_before_the_check_and_from_the_pa
     fake_provider.answers = [TextOutput(f"> {header} {GOOD}", "end_turn")]
     result = escalate([parsed], cache, lambda document: content, make_client())
     assert result.documents[0].records[0].text == f"> {GOOD}"
-
-
-def test_word_recall_counts_repeats():
-    assert word_recall("bank bank shall", words("bank bank bank shall")) == 0.75
-    assert word_recall("**Bank** <u>shall</u>", words("bank shall")) == 1.0
 
 
 # --- the cache -------------------------------------------------------------------------------
@@ -525,8 +402,8 @@ def test_report_shows_every_attempt_on_a_page_that_climbed(
     result, _ = run([DAMAGED], cache, make_client())
     section = render_repair_section([parsed], result, ledger)
     page = "| rbi-90001 p1 |"
-    then = f"{GUARD_VERSION}: word recall 0.929 is below 0.98"
-    now = "0.929 | quarter ×1 | no: word recall 0.929 is below 0.98 | no | 0.0009 |"
+    then = f"{GUARD_VERSION}: word recall 0.938 is below 0.98"
+    now = "0.938 | quarter ×1 | no: word recall 0.938 is below 0.98 | no | 0.0009 |"
     assert f"{page} {HAIKU} | {V1} | {then} | {now}" in section
     then = f"{GUARD_VERSION}: accepted"
     assert f"{page} {HAIKU} | {V2} | {then} | 1.000 | none | yes | yes | 0.0009 |" in section
@@ -539,7 +416,7 @@ def test_old_rejections_are_judged_again_and_the_highest_accepted_answer_wins(
     # Three answers that an older guard rejected, as lines written before guard_version existed.
     parsed, _ = make_parsed([DAMAGED])
     bad = "The exposure amount."
-    texts = {LADDER[0]: bad, LADDER[1]: GOOD, LADDER[2]: f"{GOOD}\n\nfrom Sonnet"}
+    texts = {LADDER[0]: bad, LADDER[1]: GOOD, LADDER[2]: GOOD.replace("frac", "tfrac")}
     lines = [
         {
             "pdf_sha256": parsed.document.sha256,

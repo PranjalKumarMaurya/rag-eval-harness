@@ -5,13 +5,13 @@
 URL. Parser: pymupdf4llm 2.2 on PyMuPDF 2.2, layout engine,
 OCR off. Each PDF is checked against its manifest SHA-256 before parsing.
 
-pages.jsonl SHA-256: `a1dbfc5c4082168f72f30f1fee1b5c72dfad6bba6c2100054e205fce9b1a5def`
+pages.jsonl SHA-256: `8b060533324d03336667a962113cce53ef38d92fb74c69fe8bef52ce68b46645`
 
 ## Corpus totals
 
 | documents | pages | chars | approx. tokens (chars / 4) | low_text pages | repeated lines removed | page numbers removed |
 | --- | --- | --- | --- | --- | --- | --- |
-| 37 | 2641 | 4,811,700 | 1,202,925 | 1 | 164 | 2576 |
+| 37 | 2641 | 4,811,660 | 1,202,915 | 1 | 164 | 2576 |
 
 ## Per document
 
@@ -39,7 +39,7 @@ pages.jsonl SHA-256: `a1dbfc5c4082168f72f30f1fee1b5c72dfad6bba6c2100054e205fce9b
 | rbi-13156 | 153 | 296,959 | 0 | 0 | 152 |
 | rbi-13157 | 25 | 47,862 | 0 | 0 | 24 |
 | rbi-13158 | 8 | 11,071 | 0 | 0 | 7 |
-| rbi-13159 | 414 | 822,189 | 0 | 0 | 413 |
+| rbi-13159 | 414 | 822,149 | 0 | 0 | 413 |
 | rbi-13160 | 41 | 66,362 | 0 | 0 | 40 |
 | rbi-13161 | 68 | 113,291 | 0 | 0 | 66 |
 | rbi-13162 | 37 | 68,834 | 0 | 0 | 37 |
@@ -94,27 +94,38 @@ letter is doubled; a Hindi word with a foreign letter inside.
   if that text is itself sound and drops no math letter.
 - **page**: the whole page becomes plain text, only if it has no Markdown table and its plain text
   is sound.
-- **vision**: a model reread the page image. Its answer is accepted only if it has no damage and
-  keeps every number on the page and at least 98% of the words outside formulas. The
-  letters and the layout of a formula are not checked, so **it does not prove that a formula is
-  right**. The steps, each tried only if the guard rejected the answer before it: claude-haiku-5-5 with m2-formula-v1 (150 dpi); claude-haiku-5-5 with m2-formula-v2 (200 dpi); claude-sonnet-5-5 with m2-formula-v2 (200 dpi).
+- **vision**: a model reread the page image. Its answer is accepted only if the guard,
+  m2-guard-v5, finds that it
+  - has no damage, and keeps at least 98% of the words outside formulas;
+  - has exactly the numbers on the page, each as often as it is printed, and none added;
+  - has the numbers of each printed row in the same order;
+  - has exactly the letters on the page, in formulas too.
+
+  The page is read by glyph id, the number of the shape that is drawn, because the PDFs' text layer
+  has many formula letters wrong. Symbols and layout, such as what stands above a fraction bar, are
+  not checked, so **this does not prove that a formula is right**. The steps, each tried only if the
+  guard rejected the answer before it: claude-haiku-5-5 with m2-formula-v1 (150 dpi); claude-haiku-5-5 with m2-formula-v2 (200 dpi); claude-sonnet-5-5 with m2-formula-v2 (200 dpi).
 - **flagged**: still damaged; the text from the rung before is kept.
 
 API calls of the runs that gave these answers, from the spend ledger:
 
 | run | API calls | input tokens | output tokens | cost (USD) |
 | --- | --- | --- | --- | --- |
-| m2-vision-2026-12-14 | 41 | 186,788 | 46,335 | 0.0843 |
+| m2-vision-2026-12-14 | 43 | 198,357 | 48,485 | 0.0865 |
 
 ### Verdicts, then and now
 
-41 answers to 37 pages. Accepted when answered: 35. Accepted by the current guard, m2-guard-v4: 41.
+43 answers to 37 pages. Accepted when answered: 37. Accepted by the current guard, m2-guard-v5: 41.
 
 | page | model | prompt | verdict when answered | recall now | missing words now | accepted now | used | cost (USD) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| rbi-13159 p155 | claude-haiku-5-5 | m2-formula-v1 | m2-guard-v1: accepted | 0.980 | maturity ×2, erba ×1, sec ×1 | no: letters differ: missing none; added T ×4, M ×4 | no | 0.0010 |
+| rbi-13159 p155 | claude-haiku-5-5 | m2-formula-v2 | m2-guard-v5: accepted | 1.000 | none | yes | yes | 0.0016 |
 | rbi-13399 p71 | claude-haiku-5-5 | m2-formula-v1 | m2-guard-v1: word recall 0.900 is below 0.98 | 0.984 | sovereigns ×1, eligible ×1, non ×1 | yes | yes | 0.0009 |
 | rbi-13399 p71 | claude-haiku-5-5 | m2-formula-v2 | m2-guard-v1: word recall 0.905 is below 0.98 | 0.990 | eligible ×1, non ×1 | yes | no | 0.0012 |
 | rbi-13399 p71 | claude-sonnet-5-5 | m2-formula-v2 | m2-guard-v1: word recall 0.905 is below 0.98 | 0.990 | eligible ×1, non ×1 | yes | no | 0.0180 |
+| rbi-13729 p18 | claude-haiku-5-5 | m2-formula-v1 | m2-guard-v1: accepted | 1.000 | none | no: letters differ: missing C ×1; added c ×1 | no | 0.0006 |
+| rbi-13729 p18 | claude-haiku-5-5 | m2-formula-v2 | m2-guard-v5: accepted | 1.000 | none | yes | yes | 0.0007 |
 | rbi-13729 p25 | claude-haiku-5-5 | m2-formula-v1 | m2-guard-v1: word recall 0.979 is below 0.98 | 1.000 | none | yes | yes | 0.0018 |
 | rbi-13729 p25 | claude-haiku-5-5 | m2-formula-v2 | m2-guard-v1: word recall 0.979 is below 0.98 | 1.000 | none | yes | no | 0.0013 |
 | rbi-13729 p25 | claude-sonnet-5-5 | m2-formula-v2 | m2-guard-v1: word recall 0.979 is below 0.98 | 1.000 | none | yes | no | 0.0266 |
@@ -127,7 +138,52 @@ took `10years` as one word, and it glued a superscript to the number before it (
 Guard v2 splits digits from letters and joins the PDF's text spans with spaces. The limit of
 98% did not change. Guard v3 added a second check: every number outside the formulas
 must be in the answer at least as often as on the page. Guard v4 counts the numbers in formulas too,
-so that a copy in a formula cannot stand in for a number lost from the text.
+so that a copy in a formula cannot stand in for a number lost from the text. Guard v5 also rejects
+added numbers, swapped numbers and wrong letters.
+
+### How much the guard notices
+
+<!-- Generated by experiments/guard_damage_test.py -->
+
+One change at a time to the first answer to each of 37 pages, and how many of the changes each guard version caught:
+
+| damage | cases | guard v3 | guard v4 | guard v5 |
+| --- | --- | --- | --- | --- |
+| formula letter changed (ρ to p, K to k) | 384 | 0 | 0 | 382 |
+| number added, in a formula | 373 | 6 | 93 | 373 |
+| number added, outside formulas | 708 | 58 | 72 | 708 |
+| number changed by 1, in a formula | 373 | 20 | 371 | 373 |
+| number changed by 1, outside formulas | 708 | 592 | 708 | 708 |
+| prose line deleted | 282 | 262 | 270 | 282 |
+| table row deleted | 194 | 155 | 185 | 194 |
+| two neighbouring numbers swapped, prose line | 163 | 0 | 0 | 55 |
+| two neighbouring numbers swapped, table row | 344 | 0 | 0 | 219 |
+| undamaged answers rejected | 43 | 0 | 0 | 2 |
+
+Undamaged answers that v5 rejects:
+
+- rbi-13159 p155 (claude-haiku-5-5, m2-formula-v1): letters differ: missing none; added T ×4, M ×4
+- rbi-13729 p18 (claude-haiku-5-5, m2-formula-v1): letters differ: missing C ×1; added c ×1
+
+It makes one small error at a time in a good answer (`experiments/guard_damage_test.py`). Two
+numbers that swapped places are noticed only if they are printed on the same row.
+
+### Overrides
+
+Places where the PDF itself is wrong, checked by a person (`data/guard_overrides.json`). Each
+applies only to that text on that page:
+
+| page | the PDF has | an answer must have | reason | verified by | date |
+| --- | --- | --- | --- | --- | --- |
+| rbi-13159 p156 | adaausting | adjusting | RBI's page prints the misspelt word 'adaausting' in the risk weight formula; the word meant is 'adjusting' | Pranjal Kumar Maurya | 2026-12-15 |
+
+### Checks deferred to M9
+
+Formula letters are checked here by rule (a). Two checks are still to come in M9:
+
+- **(b)** a second model compares each formula with the page image;
+- **(c)** a person checks formulas by eye, to measure how far (a) and (b) can be trusted. So far
+  that was done for 3 of the 37 pages: rbi-13400 p47, rbi-13399 p71 and rbi-13729 p25.
 
 ### Flagged pages
 

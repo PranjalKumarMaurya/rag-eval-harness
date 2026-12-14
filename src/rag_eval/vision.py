@@ -5,9 +5,8 @@ import hashlib
 import json
 import math
 import re
-import unicodedata
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
@@ -15,6 +14,17 @@ import pymupdf
 
 from rag_eval.config import ConfigError, load_settings
 from rag_eval.corpus import Document
+from rag_eval.guard import (
+    GUARD_VERSION,
+    MIN_RECALL,
+    Override,
+    Reference,
+    listed,
+    page_reference,
+    rejection,
+    word_recall,
+    words,
+)
 from rag_eval.llm import (
     BudgetedClient,
     BudgetExceeded,
@@ -26,16 +36,11 @@ from rag_eval.llm import (
 )
 from rag_eval.parsing import (
     MATCH_RATIO,
-    WRONG_SCRIPT,
     PageRecord,
     ParsedDocument,
-    damage,
     has_table,
-    is_doubled,
     markdown_table,
-    normalise,
     strip_glued_headers,
-    strip_markup,
     update_record,
 )
 
@@ -45,11 +50,6 @@ SONNET = "claude-sonnet-5-5"
 EFFORT = "medium"
 MAX_OUTPUT_TOKENS = 16_000  # thinking plus the page; the budget guard assumes all of it is used
 MAX_IMAGE_TOKENS = 4_784  # the API shrinks a larger image to this; A4 passes it at 200 dpi
-MIN_RECALL = 0.98
-# Change it whenever the check changes. Version 1 counted "10years" as one word and glued
-# neighbouring PDF spans together, so it rejected right answers. Version 2 fixed that. Version 3
-# also requires every number outside the formulas, and version 4 every number on the page.
-GUARD_VERSION = "m2-guard-v4"
 MAX_ERRORS_IN_A_ROW = 3  # then stop calling: the key, the credit or the service is the problem
 
 SYSTEM = """\
@@ -103,16 +103,8 @@ LADDER = (
     (SONNET, "m2-formula-v2"),
 )
 
-_WORD = re.compile(r"\d+|[^\W\d_]+")  # a run of digits or a run of letters, never both
-_NUMBER = re.compile(r"\d+(?:\.\d+)?")  # "0.5" is one number; "1,000" is 1 and 000 on both sides
-_MATH_DIGITS = re.compile(r"[\U0001d7ce-\U0001d7ff]{3,}")  # two equal digits may be a real 11 or 55
-# What must not vanish between two digits: "3*2" is not 32, "1<sup>2</sup>" and "1²" are not 12.
-_DIGIT_GAP = re.compile(
-    r"(?<=\d)(?:[*_~]|</?\w+>)+(?=[\d.])|(?<=\d)(?=[\u00b2\u00b3\u00b9\u2070-\u209f])"
-)
 # What a model may put around the whole answer: a code fence, or the tags the page was sent in.
 _WRAPPER = re.compile(r"\A(?:```\w*|<page_markdown>)\n(.*)\n(?:```|</page_markdown>)\Z", re.DOTALL)
-_BARE_NUMBER = re.compile(r"\d{1,4}")
 
 LoadPdf = Callable[[Document], bytes]
 
@@ -160,131 +152,6 @@ def estimate_input_tokens(content: bytes, page: int, markdown: str, prompt_versi
     across, down = (math.ceil(side * prompt.dpi / 72 / 28) for side in (rect.width, rect.height))
     text = prompt.system + INSTRUCTION + markdown
     return min(across * down, MAX_IMAGE_TOKENS) + math.ceil(len(text.encode("utf-8")) / 2) + 100
-
-
-# --- the guard -------------------------------------------------------------------------------
-
-
-def _comparable(text: str) -> str:
-    """Text -> what words and numbers are read from: no markup, NFKC, casefolded."""
-    return unicodedata.normalize("NFKC", strip_markup(_DIGIT_GAP.sub(" ", text))).casefold()
-
-
-def words(text: str) -> Counter[str]:
-    """Text -> how often each word occurs.
-
-    Digits and letters never share a word, so "10years" and "10 years" count the same.
-    """
-    return Counter(_WORD.findall(_comparable(text)))
-
-
-def numbers(text: str) -> Counter[str]:
-    """Text -> how often each number occurs, a decimal as one number."""
-    return Counter(_NUMBER.findall(_comparable(text)))
-
-
-@dataclass(frozen=True)
-class Reference:
-    """What an answer to one page must keep, and the headers it must not bring back."""
-
-    words: Counter[str]
-    numbers: Counter[str]
-    headers: tuple[str, ...] = ()
-
-
-def page_blocks(content: bytes, page: int) -> list[dict]:
-    """PDF bytes and a 1-based page number -> PyMuPDF's plain text blocks, with each span's font."""
-    with pymupdf.open(stream=content, filetype="pdf") as doc:
-        return doc[page - 1].get_text("dict")["blocks"]
-
-
-def _page_lines(blocks: list[dict], repeated: set[str]) -> list[list[dict]]:
-    """A page's text blocks and its document's boilerplate -> the spans of each line cleaning keeps.
-
-    Left out are the repeated header and the page number: the line with the lowest baseline, if it
-    is a bare number (a tall formula's box can reach below it).
-    """
-    lines = []
-    for line in (line for block in blocks for line in block.get("lines", [])):
-        text = "".join(span["text"] for span in line["spans"]).strip()
-        if text and normalise(text) not in repeated:
-            baseline = max(span["origin"][1] for span in line["spans"])
-            lines.append((baseline, text, line["spans"]))
-    if lines:
-        lowest = max(lines, key=lambda line: line[:2])
-        if _BARE_NUMBER.fullmatch(lowest[1]):
-            lines.remove(lowest)
-    return [spans for _, _, spans in lines]
-
-
-def _join(lines: list[list[dict]], math_font: bool) -> str:
-    """Lines of spans -> the text of those inside, or outside, a math font.
-
-    Spans are joined with spaces: "1-1" followed by a superscript "2" is not the number 12.
-    """
-    return "\n".join(
-        " ".join(span["text"] for span in spans if ("Math" in span["font"]) == math_font)
-        for spans in lines
-    )
-
-
-def build_reference(blocks: list[dict], headers: tuple[str, ...] = ()) -> Reference:
-    """A page's text blocks and its document's boilerplate -> what an answer must keep.
-
-    The words come from outside the formulas, because the text layer has a formula's letters wrong.
-    A formula is told by its font, whose name contains "Math" (Cambria Math in this corpus).
-
-    The numbers come from the whole page. If formula numbers were left out here, a copy in a formula
-    of the answer could stand in for a number lost from a sentence. Two things in a math font are
-    not real numbers: a doubled run of digits (50 stored as 5555), and large brackets, which the
-    PDFs store as Malayalam digits.
-    """
-    lines = _page_lines(blocks, {normalise(strip_markup(header)) for header in headers})
-    prose = _join(lines, math_font=False)
-    formulas = WRONG_SCRIPT.sub(" ", _join(lines, math_font=True))
-    formulas = _MATH_DIGITS.sub(lambda run: " " if is_doubled(run[0]) else run[0], formulas)
-    return Reference(words(prose), numbers(prose) + numbers(formulas), headers)
-
-
-def page_reference(content: bytes, page: int, parsed: ParsedDocument) -> Reference:
-    """PDF bytes, a 1-based page number and its parsed document -> what an answer must keep."""
-    headers = tuple(pattern for pattern, _ in parsed.cleaning.patterns)
-    return build_reference(page_blocks(content, page), headers)
-
-
-def word_recall(text: str, reference: Counter[str]) -> float:
-    """Text and reference words -> the share of the reference, repeats counted, found in text."""
-    total = reference.total()
-    return (words(text) & reference).total() / total if total else 1.0
-
-
-def _listed(counts: Counter[str]) -> str:
-    """Counts -> "years ×6, 10 ×3", most first."""
-    return ", ".join(f"{token} ×{count}" for token, count in counts.most_common())
-
-
-def rejection(output: str, stop_reason: str, reference: Reference) -> str | None:
-    """A model's answer -> why it cannot be used, or None if it passes the guard.
-
-    Words may differ a little (MIN_RECALL), because a parser joins and splits them. Numbers may not:
-    each one, in a sentence, a table or a formula, must be in the answer at least as often as on
-    the page. An extra number, or two that swapped places, is not noticed.
-    """
-    if stop_reason != "end_turn":
-        return f"the model stopped early ({stop_reason})"
-    if not output.strip():
-        return "the answer is empty"
-    if "�" in output:
-        return "the answer has U+FFFD"
-    if damage(output):
-        return "the answer still has damaged text"
-    recall = word_recall(output, reference.words)
-    if recall < MIN_RECALL:
-        return f"word recall {recall:.3f} is below {MIN_RECALL}"
-    lost = reference.numbers - numbers(output)
-    if lost:
-        return f"numbers missing: {_listed(lost)}"
-    return None
 
 
 # --- the cache -------------------------------------------------------------------------------
@@ -431,7 +298,12 @@ def _steps_left(attempts: list[Attempt]) -> list[tuple[str, str]]:
     return [step for step in LADDER if step not in tried]
 
 
-def estimate(documents: list[ParsedDocument], cache: VisionCache, load_pdf: LoadPdf) -> Estimate:
+def estimate(
+    documents: list[ParsedDocument],
+    cache: VisionCache,
+    load_pdf: LoadPdf,
+    overrides: Sequence[Override] = (),
+) -> Estimate:
     """Parsed documents -> the cost of the calls they still need. Makes no call.
 
     The expected output is the page's own size plus 2,000 tokens of thinking (a guess). The worst
@@ -444,7 +316,7 @@ def estimate(documents: list[ParsedDocument], cache: VisionCache, load_pdf: Load
         damaged += len(pending)
         content = load_pdf(parsed.document) if pending else b""
         for record in pending:
-            reference = page_reference(content, record.page, parsed)
+            reference = page_reference(content, record.page, parsed, overrides)
             cached = _cached_attempts(parsed.document, record.page, cache, reference)
             steps = [
                 (model, estimate_input_tokens(content, record.page, record.text, version))
@@ -519,6 +391,7 @@ def check_cache(
     cache: VisionCache,
     manifest: list[ManifestEntry],
     load_pdf: LoadPdf,
+    overrides: Sequence[Override] = (),
 ) -> None:
     """Parsed documents, local answers and the manifest -> nothing, or a ManifestError.
 
@@ -531,7 +404,7 @@ def check_cache(
         pending = [record for record in parsed.records if record.damage]
         content = load_pdf(parsed.document) if pending else b""
         for record in pending:
-            reference = page_reference(content, record.page, parsed)
+            reference = page_reference(content, record.page, parsed, overrides)
             judged = _cached_attempts(parsed.document, record.page, cache, reference)
             accepted = [attempt for attempt in judged if attempt.reason is None]
             if not accepted:
@@ -663,6 +536,7 @@ def escalate(
     load_pdf: LoadPdf,
     client: BudgetedClient | None,
     unavailable: str = "",
+    overrides: Sequence[Override] = (),
 ) -> VisionResult:
     """Parsed documents -> the same documents with every damaged page reread or flagged.
 
@@ -685,7 +559,7 @@ def escalate(
         records = []
         for record in parsed.records:
             if record.damage:
-                reference = page_reference(content, record.page, parsed)
+                reference = page_reference(content, record.page, parsed, overrides)
                 tried = _cached_attempts(parsed.document, record.page, cache, reference)
                 cache_hits += len(tried)
                 no_answer = []
@@ -764,7 +638,7 @@ def _verdicts(result: VisionResult) -> str:
                 a.entry.prompt_version,
                 f"{a.entry.guard_version}: {a.entry.reason or 'accepted'}",
                 f"{a.recall:.3f}",
-                _listed(a.missing) or "none",
+                listed(a.missing) or "none",
                 f"no: {a.reason}" if a.reason else "yes",
                 "yes" if a.entry.key in used else "no",
                 f"{a.entry.cost_usd:.4f}",
@@ -783,10 +657,31 @@ def _verdicts(result: VisionResult) -> str:
     return f"{summary}\n\n{markdown_table(header, rows)}"
 
 
+def _overrides_table(overrides: Sequence[Override]) -> str:
+    """The overrides -> the report's list of them."""
+    if not overrides:
+        return "None."
+    return markdown_table(
+        ["page", "the PDF has", "an answer must have", "reason", "verified by", "date"],
+        [
+            [f"{o.document_id} p{o.page}", o.pdf_text, o.answer_text, o.reason]
+            + [o.verified_by, o.date]
+            for o in overrides
+        ],
+    )
+
+
 def render_repair_section(
-    before: list[ParsedDocument], result: VisionResult, ledger: Ledger
+    before: list[ParsedDocument],
+    result: VisionResult,
+    ledger: Ledger,
+    overrides: Sequence[Override] = (),
+    damage_test: str = "",
 ) -> str:
-    """Documents before escalation, its result and the ledger -> the "Formula repair" section."""
+    """Documents before escalation and what became of them -> the "Formula repair" section.
+
+    `damage_test` is the Markdown that experiments/guard_damage_test.py wrote, if any.
+    """
     after_text = [record for parsed in before for record in parsed.records if record.damage]
     records = [record for parsed in result.documents for record in parsed.records]
     levels = Counter(record.repair for record in records)
@@ -824,10 +719,17 @@ vision hold a Markdown table.
   if that text is itself sound and drops no math letter.
 - **page**: the whole page becomes plain text, only if it has no Markdown table and its plain text
   is sound.
-- **vision**: a model reread the page image. Its answer is accepted only if it has no damage and
-  keeps every number on the page and at least {MIN_RECALL:.0%} of the words outside formulas. The
-  letters and the layout of a formula are not checked, so **it does not prove that a formula is
-  right**. The steps, each tried only if the guard rejected the answer before it: {steps}.
+- **vision**: a model reread the page image. Its answer is accepted only if the guard,
+  {GUARD_VERSION}, finds that it
+  - has no damage, and keeps at least {MIN_RECALL:.0%} of the words outside formulas;
+  - has exactly the numbers on the page, each as often as it is printed, and none added;
+  - has the numbers of each printed row in the same order;
+  - has exactly the letters on the page, in formulas too.
+
+  The page is read by glyph id, the number of the shape that is drawn, because the PDFs' text layer
+  has many formula letters wrong. Symbols and layout, such as what stands above a fraction bar, are
+  not checked, so **this does not prove that a formula is right**. The steps, each tried only if the
+  guard rejected the answer before it: {steps}.
 - **flagged**: still damaged; the text from the rung before is kept.
 
 {_spend([attempt.entry for attempt in result.attempts], ledger)}
@@ -844,7 +746,30 @@ took `10years` as one word, and it glued a superscript to the number before it (
 Guard v2 splits digits from letters and joins the PDF's text spans with spaces. The limit of
 {MIN_RECALL:.0%} did not change. Guard v3 added a second check: every number outside the formulas
 must be in the answer at least as often as on the page. Guard v4 counts the numbers in formulas too,
-so that a copy in a formula cannot stand in for a number lost from the text.
+so that a copy in a formula cannot stand in for a number lost from the text. Guard v5 also rejects
+added numbers, swapped numbers and wrong letters.
+
+### How much the guard notices
+
+{damage_test or "The damage test has not been run."}
+
+It makes one small error at a time in a good answer (`experiments/guard_damage_test.py`). Two
+numbers that swapped places are noticed only if they are printed on the same row.
+
+### Overrides
+
+Places where the PDF itself is wrong, checked by a person (`data/guard_overrides.json`). Each
+applies only to that text on that page:
+
+{_overrides_table(overrides)}
+
+### Checks deferred to M9
+
+Formula letters are checked here by rule (a). Two checks are still to come in M9:
+
+- **(b)** a second model compares each formula with the page image;
+- **(c)** a person checks formulas by eye, to measure how far (a) and (b) can be trusted. So far
+  that was done for 3 of the 37 pages: rbi-13400 p47, rbi-13399 p71 and rbi-13729 p25.
 
 ### Flagged pages
 

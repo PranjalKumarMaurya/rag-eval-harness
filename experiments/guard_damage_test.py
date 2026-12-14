@@ -7,13 +7,15 @@ The cache is not committed, because it holds converted RBI text. With a cache of
 counts will differ a little, because the answers do.
 
 1. Takes the first cached answer to each page, so a later answer to a page cannot change the table.
-2. Makes one change at a time to it: a number changed by 1, or a table row or prose line deleted.
+2. Makes one change at a time to it: a number changed, added or swapped with the next one in its
+   line, a formula letter changed, or a table row or prose line deleted.
 3. Asks each guard version. A change counts as caught if the guard now gives a reason for rejection
    that it does not give for the undamaged answer.
-4. Writes docs/results/m2-guard-damage.md.
+4. Counts the undamaged answers that each version rejects, over all cached answers.
+5. Writes docs/results/m2-guard-damage.md.
 
-The older guard versions are kept here as small frozen copies, so the table can be reproduced
-without checking out old commits.
+v5 is the guard in use (rag_eval.guard). v3 and v4 are kept here as small frozen copies, so the
+table can be reproduced without checking out old commits.
 """
 
 import re
@@ -23,6 +25,15 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
+from rag_eval.glyphs import page_characters
+from rag_eval.guard import (
+    GUARD_VERSION,
+    Override,
+    build_reference,
+    page_blocks,
+    read_overrides,
+    rejection,
+)
 from rag_eval.parsing import (
     WRONG_SCRIPT,
     damage,
@@ -32,7 +43,7 @@ from rag_eval.parsing import (
     strip_glued_headers,
     strip_markup,
 )
-from rag_eval.vision import CacheEntry, VisionCache, page_blocks
+from rag_eval.vision import CacheEntry, VisionCache
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / "data" / "vision_cache.jsonl"
@@ -109,13 +120,17 @@ def number_guard(blocks: list[dict], headers: tuple[str, ...], *, formula_number
     return check
 
 
-def guards(entry: CacheEntry, content: bytes) -> dict[str, Check]:
-    """An answer's page -> each guard version to compare, by name."""
+def guards(entry: CacheEntry, overrides: list[Override]) -> dict[str, Check]:
+    """An answer -> each guard version, set up for its page, by name."""
+    content = (ROOT / "data" / "raw" / f"{entry.document_id}.pdf").read_bytes()
     blocks = page_blocks(content, entry.page)
     headers = HEADERS.get(entry.document_id, ())
+    here = [o for o in overrides if (o.document_id, o.page) == (entry.document_id, entry.page)]
+    reference = build_reference(blocks, page_characters(content, entry.page), headers, here)
     return {
         "v3": number_guard(blocks, headers, formula_numbers=False),
         "v4": number_guard(blocks, headers, formula_numbers=True),
+        GUARD_VERSION.removeprefix("m2-guard-"): lambda a: rejection(a, "end_turn", reference),
     }
 
 
@@ -126,9 +141,29 @@ def damaged_copies(answer: str) -> Iterator[tuple[str, str]]:
     """An answer -> (kind of damage, the answer with one such change), for every place it fits."""
     formulas = [match.span() for match in LATEX.finditer(answer)]
     for number in re.finditer(r"\d+", answer):
+        before, after = answer[: number.start()], answer[number.end() :]
         inside = any(start <= number.start() < end for start, end in formulas)
-        kind = "number changed by 1, " + ("in a formula" if inside else "outside formulas")
-        yield kind, f"{answer[: number.start()]}{int(number[0]) + 1}{answer[number.end() :]}"
+        place = "in a formula" if inside else "outside formulas"
+        yield f"number changed by 1, {place}", f"{before}{int(number[0]) + 1}{after}"
+        yield f"number added, {place}", f"{before}{number[0]} 7 {after}"
+    for start, end in formulas:
+        for letter in re.finditer(r"\\rho|(?<![\\A-Za-z])[A-Za-z](?![A-Za-z{])", answer[start:end]):
+            other = "p" if letter[0] == "\\rho" else letter[0].swapcase()
+            at, until = start + letter.start(), start + letter.end()
+            yield "formula letter changed (ρ to p, K to k)", f"{answer[:at]}{other}{answer[until:]}"
+    for line in re.finditer(r".+", answer):
+        if line[0].startswith("|---"):
+            continue
+        kind = "table row" if line[0].startswith("|") else "prose line"
+        found = list(re.finditer(r"\d+(?:\.\d+)?", line[0]))
+        for one, two in zip(found, found[1:], strict=False):
+            if one[0] != two[0]:
+                swapped = f"{line[0][: one.start()]}{two[0]}{line[0][one.end() : two.start()]}"
+                swapped += f"{one[0]}{line[0][two.end() :]}"
+                yield (
+                    f"two neighbouring numbers swapped, {kind}",
+                    answer[: line.start()] + swapped + answer[line.end() :],
+                )
     lines = answer.splitlines()
     for index, line in enumerate(lines):
         if _tokens(_WORD, line).total() < 2 or line.startswith(("|---", "$$")):
@@ -145,17 +180,24 @@ def main() -> int:
     if not CACHE.exists():
         print(f"{CACHE.relative_to(ROOT)} is missing: run scripts/parse_corpus.py first")
         return 1
-    first: dict[tuple[str, int], CacheEntry] = {}
-    for entry in VisionCache(CACHE).entries():
-        first.setdefault((entry.document_id, entry.page), entry)
-
+    overrides = read_overrides(ROOT / "data" / "guard_overrides.json")
+    entries = VisionCache(CACHE).entries()
     cases: Counter[str] = Counter()
     caught: dict[str, Counter[str]] = {}
-    for (document_id, _), entry in sorted(first.items()):
-        content = (ROOT / "data" / "raw" / f"{document_id}.pdf").read_bytes()
-        answer, _ = strip_glued_headers(entry.text, HEADERS.get(document_id, ()))
-        checks = guards(entry, content)
+    rejected: dict[str, list[str]] = {}
+    seen: set[tuple[str, int]] = set()
+    for entry in entries:
+        answer, _ = strip_glued_headers(entry.text, HEADERS.get(entry.document_id, ()))
+        checks = guards(entry, overrides)
         undamaged = {name: check(answer) for name, check in checks.items()}
+        for name, reason in undamaged.items():
+            rejected.setdefault(name, [])
+            if reason:
+                step = f"{entry.model}, {entry.prompt_version}"
+                rejected[name].append(f"{entry.document_id} p{entry.page} ({step}): {reason}")
+        if (entry.document_id, entry.page) in seen:
+            continue
+        seen.add((entry.document_id, entry.page))
         for kind, copy in damaged_copies(answer):
             cases[kind] += 1
             for name, check in checks.items():
@@ -163,16 +205,23 @@ def main() -> int:
                 caught.setdefault(name, Counter())[kind] += reason not in (None, undamaged[name])
 
     names = list(caught)
-    table = markdown_table(
-        ["damage", "cases", *(f"guard {name} caught" for name in names)],
-        [[kind, str(n), *(str(caught[name][kind]) for name in names)] for kind, n in cases.items()],
+    rows = [
+        [kind, str(cases[kind]), *(str(caught[n][kind]) for n in names)] for kind in sorted(cases)
+    ]
+    rows.append(
+        ["undamaged answers rejected", str(len(entries)), *(str(len(rejected[n])) for n in names)]
+    )
+    table = markdown_table(["damage", "cases", *(f"guard {name}" for name in names)], rows)
+    refused = "\n".join(f"- {line}" for line in rejected[names[-1]]) or "- none"
+    text = (
+        f"One change at a time to the first answer to each of {len(seen)} pages, and how many of "
+        f"the changes each guard version caught:\n\n{table}\n\n"
+        f"Undamaged answers that {names[-1]} rejects:\n\n{refused}"
     )
     RESULT.write_text(
-        "<!-- Generated by experiments/guard_damage_test.py -->\n\n"
-        f"One change at a time to the first answer to each of {len(first)} pages:\n\n{table}\n",
-        encoding="utf-8",
+        f"<!-- Generated by experiments/guard_damage_test.py -->\n\n{text}\n", encoding="utf-8"
     )
-    print(table)
+    print(text)
     print(f"\nWrote {RESULT.relative_to(ROOT)}")
     return 0
 
