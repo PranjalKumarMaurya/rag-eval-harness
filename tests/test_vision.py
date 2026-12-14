@@ -13,12 +13,16 @@ from rag_eval.corpus import Document
 from rag_eval.llm import ProviderError, ProviderResult, TextOutput
 from rag_eval.parsing import Cleaning, PageRecord, ParsedDocument, damage
 from rag_eval.vision import (
+    GUARD_VERSION,
+    HAIKU,
+    LADDER,
     MAX_OUTPUT_TOKENS,
-    MODEL,
+    PROMPTS,
     VisionCache,
     escalate,
     estimate,
     reference_words,
+    rejection,
     render_repair_section,
     vision_client,
     word_recall,
@@ -113,7 +117,7 @@ def test_request_holds_the_page_image_and_the_markdown_as_tagged_data(
 ):
     run([DAMAGED], cache, make_client())
     [(model, request)] = fake_provider.calls
-    assert model == MODEL
+    assert model == HAIKU
     assert request["max_tokens"] == MAX_OUTPUT_TOKENS
     image, text = request["messages"][0]["content"]
     png = base64.b64decode(image["source"]["data"])
@@ -122,10 +126,17 @@ def test_request_holds_the_page_image_and_the_markdown_as_tagged_data(
     assert f"<page_markdown>\n{DAMAGED}\n</page_markdown>" in text["text"]
 
 
-def test_a_code_fence_around_the_whole_answer_is_removed(cache, make_client, fake_provider):
-    fake_provider.answers = [TextOutput(f"```markdown\n{GOOD}\n```", "end_turn")]
+@pytest.mark.parametrize(
+    "answer",
+    [f"```markdown\n{GOOD}\n```", f"<page_markdown>\n{GOOD}\n</page_markdown>\n"],
+)
+def test_a_wrapper_around_the_whole_answer_is_removed_but_cached_as_given(
+    cache, make_client, fake_provider, answer
+):
+    fake_provider.answers = [TextOutput(answer, "end_turn")]
     _, [record] = run([DAMAGED], cache, make_client())
     assert record.text == GOOD
+    assert json.loads(cache.path.read_text(encoding="utf-8"))["output"] == answer
 
 
 # --- the guard -------------------------------------------------------------------------------
@@ -167,6 +178,42 @@ def test_reference_words_leave_out_formulas_header_and_page_number():
     assert reference_words(blocks, {"Directions, #"}) == words("where is 35")
 
 
+def text_block(*lines: list[str]) -> list[dict]:
+    """Lines, each a list of span texts -> the blocks PyMuPDF would give for them."""
+    return [
+        {
+            "lines": [
+                {"bbox": (0, 0, 0, y), "spans": [{"font": "Arial", "text": text} for text in spans]}
+                for y, spans in enumerate(lines)
+            ]
+        }
+    ]
+
+
+def test_digits_and_letters_glued_together_match_the_same_text_with_a_space():
+    assert words("≤ 10years") == words("≤ 10 years")
+    assert words("CET1 capital") == words("CET 1 capital")
+    assert words("1 0 years") != words("10 years")  # digits are never glued or split
+
+
+def test_neighbouring_spans_and_lines_do_not_merge_their_digits():
+    superscript = reference_words(text_block(["(1-1", "2", ")"]), set())
+    assert superscript == words("(1-1^2)")
+    assert "12" not in superscript
+    assert reference_words(text_block(["43"], ["75 crore"]), set()) == words("43 75 crore")
+
+
+def test_a_missing_table_row_still_fails_the_guard():
+    rows = [("<= 1 year", "0.5"), ("> 1 year, <= 3 years", "2"), ("> 3 years, <= 5 years", "4")]
+    rows += [("> 5 years, <= 10 years", "6"), ("> 10 years", "12"), ("All others", "15")]
+    reference = reference_words(text_block([PROSE], *([a, b] for a, b in rows)), set())
+    table = [f"|{a.replace(' year', 'year')}|{b}|" for a, b in rows]  # glued, as the parser does
+    assert rejection("\n".join([PROSE, *table]), "end_turn", reference) is None
+    for gone in range(len(table)):
+        kept = table[:gone] + table[gone + 1 :]
+        assert "word recall" in rejection("\n".join([PROSE, *kept]), "end_turn", reference)
+
+
 def test_word_recall_counts_repeats():
     assert word_recall("bank bank shall", words("bank bank bank shall")) == 0.75
     assert word_recall("**Bank** <u>shall</u>", words("bank shall")) == 1.0
@@ -176,10 +223,11 @@ def test_word_recall_counts_repeats():
 
 
 @pytest.mark.parametrize(
-    ("answer", "repair"), [(GOOD, "vision"), ("The exposure amount.", "flagged")]
+    ("answer", "repair", "calls"),
+    [(GOOD, "vision", 1), ("The exposure amount.", "flagged", 3)],  # flagged: every step failed
 )
 def test_a_cached_answer_makes_no_call_and_gives_the_same_pages(
-    cache, make_client, fake_provider, ledger, answer, repair
+    cache, make_client, fake_provider, ledger, answer, repair, calls
 ):
     fake_provider.answers = [TextOutput(answer, "end_turn")]
     first, first_records = run([DAMAGED], cache, make_client())
@@ -188,28 +236,172 @@ def test_a_cached_answer_makes_no_call_and_gives_the_same_pages(
     # A new process: the cache is read back from disk, and there is no client at all.
     second, second_records = run([DAMAGED], VisionCache(cache.path), None, "no key")
     assert second_records == first_records
-    assert (second.api_calls, second.cache_hits) == (0, 1)
-    assert len(fake_provider.calls) == 1
+    assert (second.api_calls, second.cache_hits) == (0, calls)
+    assert len(fake_provider.calls) == calls
 
     parsed, _ = make_parsed([DAMAGED])
     sections = [render_repair_section([parsed], result, ledger) for result in (first, second)]
     assert sections[0] == sections[1]
-    assert "| run-1 | 1 | 4,000 | 1,000 | 0.0009 |" in sections[0]
+    assert f"| run-1 | {calls} | {calls * 4_000:,} | {calls * 1_000:,} |" in sections[0]
 
 
 def test_cache_line_holds_the_key_the_cost_and_the_verdict(cache, make_client, fake_provider):
     fake_provider.answers = [TextOutput("The exposure amount.", "end_turn")]
     parsed, _ = make_parsed([DAMAGED])
     run([DAMAGED], cache, make_client())
-    [line] = cache.path.read_text(encoding="utf-8").splitlines()
-    entry = json.loads(line)
+    entry = json.loads(cache.path.read_text(encoding="utf-8").splitlines()[0])
     assert (entry["pdf_sha256"], entry["page"]) == (parsed.document.sha256, 1)
-    assert entry["model"] == MODEL
-    assert entry["prompt_version"]
+    assert entry["model"] == HAIKU
+    assert entry["prompt_version"] == "m2-formula-v1"
     assert (entry["input_tokens"], entry["output_tokens"]) == (4_000, 1_000)
     assert entry["cost_usd"] == pytest.approx(0.0009)  # 4,000 x $0.10 + 1,000 x $0.50 per MTok
     assert entry["accepted"] is False
     assert "word recall" in entry["reason"]
+
+
+# --- the ladder: Haiku v1, Haiku v2, Sonnet v2 ------------------------------------------------
+
+ACCEPT = TextOutput(GOOD, "end_turn")
+REJECT = TextOutput("The exposure amount.", "end_turn")  # low word recall
+V1, V2 = "m2-formula-v1", "m2-formula-v2"
+
+
+def test_ladder_is_the_agreed_order():
+    assert LADDER == (
+        ("claude-haiku-5-5", V1),
+        ("claude-haiku-5-5", V2),
+        ("claude-sonnet-5-5", V2),
+    )
+
+
+@pytest.mark.parametrize(
+    ("answers", "steps", "repair"),
+    [
+        ([ACCEPT], [(HAIKU, V1)], "vision"),
+        ([REJECT, ACCEPT], [(HAIKU, V1), (HAIKU, V2)], "vision"),
+        ([REJECT, REJECT, ACCEPT], list(LADDER), "vision"),
+        ([REJECT, REJECT, REJECT], list(LADDER), "flagged"),
+    ],
+)
+def test_a_page_climbs_only_after_a_rejection_and_stops_at_the_first_accepted_answer(
+    cache, make_client, fake_provider, answers, steps, repair
+):
+    fake_provider.answers = answers
+    result, [record] = run([DAMAGED], cache, make_client())
+    versions = {prompt.system: version for version, prompt in PROMPTS.items()}
+    sent = [(model, versions[request["system"]]) for model, request in fake_provider.calls]
+    assert sent == steps
+    assert [(a.entry.model, a.entry.prompt_version) for a in result.attempts] == steps
+    assert record.repair == repair
+
+    # A rerun replays the same climb from the cache and calls nothing.
+    again, [record_again] = run([DAMAGED], VisionCache(cache.path), make_client())
+    assert (again.api_calls, again.cache_hits) == (0, len(steps))
+    assert len(fake_provider.calls) == len(steps)
+    assert record_again == record
+
+
+def test_v2_adds_one_rule_to_v1_and_sends_a_200_dpi_image(cache, make_client, fake_provider):
+    fake_provider.answers = [REJECT, ACCEPT]
+    run([DAMAGED], cache, make_client())
+    (_, first), (_, second) = fake_provider.calls
+    added = second["system"].removeprefix(first["system"])
+    assert added.startswith("\n- Transcribe the ENTIRE page. Keep every table row and every number")
+    image = second["messages"][0]["content"][0]["source"]["data"]
+    pixmap = pymupdf.Pixmap(base64.b64decode(image))
+    assert (pixmap.width, pixmap.height) == (1653, 2339)
+
+
+def test_a_failed_call_does_not_climb_to_a_dearer_model(cache, make_client, fake_provider):
+    fake_provider.answers = [REJECT, ProviderError("OverloadedError"), ACCEPT]
+    result, [record] = run([DAMAGED], cache, make_client())
+    assert [model for model, _ in fake_provider.calls] == [HAIKU, HAIKU]
+    assert record.repair == "flagged"
+    [(_, _, why)] = result.flagged
+    assert why.startswith(f"{HAIKU} {V1}: word recall")
+    assert why.endswith(f"; {HAIKU} {V2}: API error: OverloadedError")
+
+
+def test_old_cache_entries_stay_and_only_the_steps_left_are_estimated_and_paid(
+    cache, make_client, fake_provider
+):
+    fake_provider.answers = [REJECT, ProviderError("x")]
+    run([DAMAGED], cache, make_client())  # v1 is rejected and cached; the failed v2 call is not
+    history = cache.path.read_text(encoding="utf-8")
+    parsed, content = make_parsed([DAMAGED])
+    cost = estimate([parsed], cache, lambda document: content)
+    assert cost.pages_to_send == 1
+    assert 0.16 < cost.worst_case_usd < 0.20  # Haiku v2, then Sonnet: 16,000 x $10 per MTok = $0.16
+
+    fake_provider.answers = [ACCEPT]
+    result, [record] = run([DAMAGED], cache, make_client())
+    assert (result.cache_hits, result.api_calls, record.repair) == (1, 1, "vision")
+    assert cache.path.read_text(encoding="utf-8").startswith(history)
+
+
+def test_sonnet_is_priced_as_sonnet_in_the_cache_and_the_ledger(
+    cache, make_client, fake_provider, ledger
+):
+    fake_provider.answers = [REJECT, REJECT, ACCEPT]
+    run([DAMAGED], cache, make_client())
+    entries = [json.loads(line) for line in cache.path.read_text(encoding="utf-8").splitlines()]
+    expected = [0.0009, 0.0009, 0.018]  # Sonnet: 4,000 x $2 + 1,000 x $10 per MTok
+    assert [entry["cost_usd"] for entry in entries] == pytest.approx(expected)
+    assert [line.cost_usd for line in ledger.run_records("run-1")] == pytest.approx(expected)
+
+
+def test_report_shows_every_attempt_on_a_page_that_climbed(
+    cache, make_client, fake_provider, ledger
+):
+    almost = TextOutput(GOOD.replace("quarter", ""), "end_turn")
+    fake_provider.answers = [almost, ACCEPT]
+    parsed, _ = make_parsed([DAMAGED])
+    result, _ = run([DAMAGED], cache, make_client())
+    section = render_repair_section([parsed], result, ledger)
+    page = "| rbi-90001 p1 |"
+    then = f"{GUARD_VERSION}: word recall 0.929 is below 0.98"
+    now = "0.929 | quarter ×1 | no: word recall 0.929 is below 0.98 | no | 0.0009 |"
+    assert f"{page} {HAIKU} | {V1} | {then} | {now}" in section
+    then = f"{GUARD_VERSION}: accepted"
+    assert f"{page} {HAIKU} | {V2} | {then} | 1.000 | none | yes | yes | 0.0009 |" in section
+    assert "2 answers to 1 pages. Accepted when answered: 1." in section
+
+
+def test_old_rejections_are_judged_again_and_the_highest_accepted_answer_wins(
+    cache, make_client, fake_provider, ledger
+):
+    # Three answers that an older guard rejected, as lines written before guard_version existed.
+    parsed, _ = make_parsed([DAMAGED])
+    bad = "The exposure amount."
+    texts = {LADDER[0]: bad, LADDER[1]: GOOD, LADDER[2]: f"{GOOD}\n\nfrom Sonnet"}
+    lines = [
+        {
+            "pdf_sha256": parsed.document.sha256,
+            "page": 1,
+            "model": model,
+            "prompt_version": version,
+            "document_id": "rbi-90001",
+            "run_id": "old-run",
+            "input_tokens": 1,
+            "output_tokens": 1,
+            "cost_usd": 0.001,
+            "stop_reason": "end_turn",
+            "accepted": False,
+            "reason": "word recall 0.900 is below 0.98",
+            "output": text,
+        }
+        for (model, version), text in texts.items()
+    ]
+    history = "".join(json.dumps(line) + "\n" for line in lines)
+    cache.path.write_text(history, encoding="utf-8")
+
+    result, [record] = run([DAMAGED], VisionCache(cache.path), make_client())
+    assert (record.repair, record.text) == ("vision", GOOD)  # Haiku v2, not Sonnet
+    assert (result.api_calls, result.cache_hits, fake_provider.calls) == (0, 3, [])
+    assert cache.path.read_text(encoding="utf-8") == history
+    section = render_repair_section([parsed], result, ledger)
+    assert "3 answers to 1 pages. Accepted when answered: 0." in section
+    assert f"{GUARD_VERSION}: 2." in section
 
 
 # --- stopping without crashing ---------------------------------------------------------------
@@ -250,7 +442,9 @@ def test_an_api_error_flags_the_page_and_is_not_cached(cache, make_client, fake_
     fake_provider.answers = [ProviderError("OverloadedError"), TextOutput(GOOD, "end_turn")]
     result, records = run([DAMAGED] * 2, cache, make_client())
     assert [record.repair for record in records] == ["flagged", "vision"]
-    assert result.flagged == [("rbi-90001", 1, "API error: OverloadedError")]
+    assert result.flagged == [
+        ("rbi-90001", 1, f"{HAIKU} m2-formula-v1: API error: OverloadedError")
+    ]
     _, records = run([DAMAGED] * 2, cache, make_client())  # the next run tries page 1 again
     assert [record.repair for record in records] == ["vision", "vision"]
 
@@ -266,14 +460,14 @@ def test_three_api_errors_in_a_row_stop_the_calls(cache, make_client, fake_provi
 def test_every_call_writes_one_ledger_line(cache, make_client, fake_provider, ledger):
     good = TextOutput(GOOD, "end_turn")
     fake_provider.answers = [good, ProviderError("x"), TextOutput("", "refusal"), good]
-    result, _ = run([DAMAGED] * 4, cache, make_client())
+    result, _ = run([DAMAGED] * 3, cache, make_client())  # page 3: refused, then v2 is good
     assert result.api_calls == len(fake_provider.calls) == 4
     lines = ledger.run_records("run-1")
     assert [(line.model, line.status) for line in lines] == [
-        (MODEL, "ok"),
-        (MODEL, "error"),
-        (MODEL, "ok"),
-        (MODEL, "ok"),
+        (HAIKU, "ok"),
+        (HAIKU, "error"),
+        (HAIKU, "ok"),
+        (HAIKU, "ok"),
     ]
 
 
@@ -283,13 +477,13 @@ def test_every_call_writes_one_ledger_line(cache, make_client, fake_provider, le
 def test_estimate_counts_uncached_pages_only_and_covers_the_real_request(cache, make_client):
     parsed, content = make_parsed([PROSE, DAMAGED, DAMAGED])
     before = estimate([parsed], cache, lambda document: content)
-    assert (before.damaged_pages, before.calls) == (2, 2)
+    assert (before.damaged_pages, before.pages_to_send) == (2, 2)
     assert before.input_tokens > 2 * 45 * 63  # the image alone is 45 x 63 patches
     assert 0 < before.expected_usd < before.worst_case_usd
 
     run([PROSE, DAMAGED, DAMAGED], cache, make_client())
     after = estimate([parsed], cache, lambda document: content)
-    assert (after.damaged_pages, after.calls, after.worst_case_usd) == (2, 0, 0.0)
+    assert (after.damaged_pages, after.pages_to_send, after.worst_case_usd) == (2, 0, 0.0)
 
 
 def test_report_counts_each_stage_and_lists_flagged_pages(cache, ledger):
@@ -298,5 +492,6 @@ def test_report_counts_each_stage_and_lists_flagged_pages(cache, ledger):
     section = render_repair_section([parsed], result, ledger)
     assert "| after vision | 1 |" in section
     assert "| flagged | 1 |" in section
-    assert "- rbi-90001 p2: vision is off" in section
+    assert f"- rbi-90001 p2: {HAIKU} m2-formula-v1: vision is off" in section
     assert "no API cost" in section
+    assert "formula-only crops" in section

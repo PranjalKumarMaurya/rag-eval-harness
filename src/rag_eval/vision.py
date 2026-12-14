@@ -36,16 +36,17 @@ from rag_eval.parsing import (
 )
 
 PROVIDER = "anthropic"
-MODEL = "claude-haiku-5-5"
+HAIKU = "claude-haiku-5-5"
+SONNET = "claude-sonnet-5-5"
 EFFORT = "medium"
 MAX_OUTPUT_TOKENS = 16_000  # thinking plus the page; the budget guard assumes all of it is used
-DPI = 150
+MAX_IMAGE_TOKENS = 4_784  # the API shrinks a larger image to this; A4 passes it at 200 dpi
 MIN_RECALL = 0.98
+# Change it whenever words(), reference_words() or rejection() changes. Version 1 counted "10years"
+# as one word and glued neighbouring PDF spans together, so it rejected right answers.
+GUARD_VERSION = "m2-guard-v2"
 MAX_ERRORS_IN_A_ROW = 3  # then stop calling: the key, the credit or the service is the problem
 
-# Part of the cache key. Change it whenever SYSTEM, INSTRUCTION, EFFORT or DPI changes, or when the
-# deterministic repair changes the Markdown that is sent.
-PROMPT_VERSION = "m2-formula-v1"
 SYSTEM = """\
 You repair one page of a PDF that was converted to Markdown. You get an image of the page and the \
 page's current Markdown. The image is the truth.
@@ -67,8 +68,39 @@ table cell, $$...$$ for a formula on its own line.
 - Return only the page's Markdown: no tags, no code fence, no comment."""
 INSTRUCTION = "Return this page's repaired Markdown."
 
-_WORD = re.compile(r"[^\W_]+")
-_FENCE = re.compile(r"\A```\w*\n(.*)\n```\Z", re.DOTALL)
+
+@dataclass(frozen=True)
+class Prompt:
+    """A system prompt and the resolution of the page image sent with it."""
+
+    system: str
+    dpi: int
+
+
+# The version is part of the cache key, so a prompt that has been used is never edited. Add a new
+# version instead, also when INSTRUCTION or EFFORT changes, or when the deterministic repair changes
+# the Markdown that is sent.
+PROMPTS = {
+    "m2-formula-v1": Prompt(SYSTEM, dpi=150),
+    "m2-formula-v2": Prompt(
+        SYSTEM
+        + """
+- Transcribe the ENTIRE page. Keep every table row and every number exactly as on the page; \
+convert only formulas to LaTeX. Never drop, merge or summarise content.""",
+        dpi=200,
+    ),
+}
+# (model, prompt version) in the order they are tried, cheapest first. A page moves to the next step
+# only when the guard rejects its answer to the one before.
+LADDER = (
+    (HAIKU, "m2-formula-v1"),
+    (HAIKU, "m2-formula-v2"),
+    (SONNET, "m2-formula-v2"),
+)
+
+_WORD = re.compile(r"\d+|[^\W\d_]+")  # a run of digits or a run of letters, never both
+# What a model may put around the whole answer: a code fence, or the tags the page was sent in.
+_WRAPPER = re.compile(r"\A(?:```\w*|<page_markdown>)\n(.*)\n(?:```|</page_markdown>)\Z", re.DOTALL)
 _BARE_NUMBER = re.compile(r"\d{1,4}")
 
 LoadPdf = Callable[[Document], bytes]
@@ -77,14 +109,14 @@ LoadPdf = Callable[[Document], bytes]
 # --- the request -----------------------------------------------------------------------------
 
 
-def page_png(content: bytes, page: int) -> bytes:
-    """PDF bytes and a 1-based page number -> that page as a PNG at DPI."""
+def page_png(content: bytes, page: int, dpi: int) -> bytes:
+    """PDF bytes, a 1-based page number and a resolution -> that page as a PNG."""
     with pymupdf.open(stream=content, filetype="pdf") as doc:
-        return doc[page - 1].get_pixmap(dpi=DPI).tobytes("png")
+        return doc[page - 1].get_pixmap(dpi=dpi).tobytes("png")
 
 
-def build_request(png: bytes, markdown: str) -> dict[str, object]:
-    """A page image and its current Markdown -> the Messages API arguments, except the model."""
+def build_request(png: bytes, markdown: str, prompt_version: str) -> dict[str, object]:
+    """A page image, its Markdown and a prompt version -> the Messages API arguments, less model."""
     image = {
         "type": "base64",
         "media_type": "image/png",
@@ -93,7 +125,7 @@ def build_request(png: bytes, markdown: str) -> dict[str, object]:
     text = f"<page_markdown>\n{markdown}\n</page_markdown>\n\n{INSTRUCTION}"
     return {
         "max_tokens": MAX_OUTPUT_TOKENS,
-        "system": SYSTEM,
+        "system": PROMPTS[prompt_version].system,
         "output_config": {"effort": EFFORT},
         "messages": [
             {
@@ -104,25 +136,29 @@ def build_request(png: bytes, markdown: str) -> dict[str, object]:
     }
 
 
-def estimate_input_tokens(content: bytes, page: int, markdown: str) -> int:
-    """PDF bytes, a page and its Markdown -> the request's input tokens, estimated high.
+def estimate_input_tokens(content: bytes, page: int, markdown: str, prompt_version: str) -> int:
+    """PDF bytes, a page, its Markdown and a prompt -> the input tokens, estimated high.
 
     An image costs one token per 28x28-pixel patch
-    (https://platform.claude.com/docs/en/build-with-claude/vision, checked 2026-12-14), and an A4
-    page at 150 dpi is sent without downscaling. Text is taken as one token per 2 UTF-8 bytes.
+    (https://platform.claude.com/docs/en/build-with-claude/vision, checked 2026-12-14), up to
+    MAX_IMAGE_TOKENS. Text is taken as one token per 2 UTF-8 bytes.
     """
+    prompt = PROMPTS[prompt_version]
     with pymupdf.open(stream=content, filetype="pdf") as doc:
         rect = doc[page - 1].rect
-    across, down = (math.ceil(side * DPI / 72 / 28) for side in (rect.width, rect.height))
-    text = SYSTEM + INSTRUCTION + markdown
-    return across * down + math.ceil(len(text.encode("utf-8")) / 2) + 100
+    across, down = (math.ceil(side * prompt.dpi / 72 / 28) for side in (rect.width, rect.height))
+    text = prompt.system + INSTRUCTION + markdown
+    return min(across * down, MAX_IMAGE_TOKENS) + math.ceil(len(text.encode("utf-8")) / 2) + 100
 
 
 # --- the guard -------------------------------------------------------------------------------
 
 
 def words(text: str) -> Counter[str]:
-    """Text -> how often each word occurs (a run of letters and digits, NFKC, casefolded)."""
+    """Text -> how often each word occurs (NFKC, casefolded).
+
+    Digits and letters never share a word, so "10years" and "10 years" count the same.
+    """
     return Counter(_WORD.findall(unicodedata.normalize("NFKC", strip_markup(text)).casefold()))
 
 
@@ -138,12 +174,13 @@ def reference_words(blocks: list[dict], repeated: set[str]) -> Counter[str]:
     Formula tokens are excluded by font: a span whose font name contains "Math" (Cambria Math in
     this corpus) is left out, because the text layer has its letters wrong. Lines that cleaning
     removed are left out too: the repeated header, and the page number (the lowest line of the
-    page, if it is a bare number).
+    page, if it is a bare number). Spans and lines are joined with spaces: "1-1" followed by a
+    superscript "2" is not the number 12.
     """
     lines = []
     for line in (line for block in blocks for line in block.get("lines", [])):
         everything = "".join(span["text"] for span in line["spans"]).strip()
-        prose = "".join(" " if "Math" in s["font"] else s["text"] for s in line["spans"])
+        prose = " ".join(span["text"] for span in line["spans"] if "Math" not in span["font"])
         if everything and normalise(everything) not in repeated:
             lines.append((line["bbox"][3], everything, prose))
     if lines:
@@ -194,7 +231,15 @@ class CacheEntry:
     stop_reason: str
     accepted: bool
     reason: str | None  # why it was rejected
-    output: str
+    output: str  # exactly as the model gave it
+    guard_version: str = "m2-guard-v1"  # the guard behind `accepted`; older lines do not have it
+
+    @property
+    def text(self) -> str:
+        """-> the answer without a fence or tags around the whole of it."""
+        text = self.output.strip()
+        wrapper = _WRAPPER.match(text)
+        return (wrapper.group(1) if wrapper else text).strip()
 
     @property
     def key(self) -> tuple[str, int, str, str]:
@@ -214,9 +259,9 @@ class VisionCache:
                     entry = CacheEntry(**json.loads(line))
                     self._entries[entry.key] = entry
 
-    def get(self, pdf_sha256: str, page: int) -> CacheEntry | None:
-        """PDF hash and page -> the cached answer for the current model and prompt, if any."""
-        return self._entries.get((pdf_sha256, page, MODEL, PROMPT_VERSION))
+    def get(self, pdf_sha256: str, page: int, model: str, prompt_version: str) -> CacheEntry | None:
+        """PDF hash, page, model and prompt version -> the cached answer, if any."""
+        return self._entries.get((pdf_sha256, page, model, prompt_version))
 
     def add(self, entry: CacheEntry) -> None:
         """Remember an answer and append it to the file at once, so a crash loses none."""
@@ -231,14 +276,27 @@ class VisionCache:
 
 @dataclass(frozen=True)
 class Estimate:
-    """What the damaged pages without a cached answer should cost, and the most they can cost."""
+    """What the pages that still need a call should cost, and the most they can cost.
+
+    The token counts and expected_usd are for each page's next step only.
+    """
 
     damaged_pages: int
-    calls: int
+    pages_to_send: int
     input_tokens: int
     output_tokens: int
     expected_usd: float
     worst_case_usd: float
+
+
+@dataclass(frozen=True)
+class Attempt:
+    """One answer, cached or new, and the guard's verdict on it."""
+
+    entry: CacheEntry
+    recall: float
+    missing: Counter[str]  # reference words that the answer lacks
+    reason: str | None  # why it was rejected, None if it was accepted
 
 
 @dataclass(frozen=True)
@@ -247,33 +305,71 @@ class VisionResult:
 
     documents: list[ParsedDocument]
     flagged: list[tuple[str, int, str]]  # document_id, page, why
-    entries: list[CacheEntry]  # every answer looked at, cached or new, accepted or not
+    attempts: list[Attempt]  # in the order they were made
     api_calls: int
     cache_hits: int
+
+
+def _boilerplate(parsed: ParsedDocument) -> set[str]:
+    """A document -> its repeated lines that cleaning removed, as reference_words compares them."""
+    return {normalise(strip_markup(line)) for line, _ in parsed.cleaning.patterns}
+
+
+def _judge(entry: CacheEntry, reference: Counter[str]) -> Attempt:
+    """An answer and the words it must keep -> the current guard's verdict and its evidence."""
+    return Attempt(
+        entry,
+        word_recall(entry.text, reference),
+        reference - words(entry.text),
+        rejection(entry.text, entry.stop_reason, reference),
+    )
+
+
+def _cached_attempts(
+    document: Document, page: int, cache: VisionCache, reference: Counter[str]
+) -> list[Attempt]:
+    """A page -> every cached answer to it, in LADDER order, judged by the current guard."""
+    entries = [cache.get(document.sha256, page, model, version) for model, version in LADDER]
+    return [_judge(entry, reference) for entry in entries if entry is not None]
+
+
+def _steps_left(attempts: list[Attempt]) -> list[tuple[str, str]]:
+    """A page's judged answers -> the LADDER steps still to try: none once an answer is accepted."""
+    if any(attempt.reason is None for attempt in attempts):
+        return []
+    tried = {(attempt.entry.model, attempt.entry.prompt_version) for attempt in attempts}
+    return [step for step in LADDER if step not in tried]
 
 
 def estimate(documents: list[ParsedDocument], cache: VisionCache, load_pdf: LoadPdf) -> Estimate:
     """Parsed documents -> the cost of the calls they still need. Makes no call.
 
     The expected output is the page's own size plus 2,000 tokens of thinking (a guess). The worst
-    case is MAX_OUTPUT_TOKENS on every call.
+    case is every page climbing the whole ladder, with MAX_OUTPUT_TOKENS in every answer.
     """
-    damaged = calls = input_tokens = output_tokens = 0
+    damaged = pages = input_tokens = output_tokens = 0
     expected = worst = 0.0
     for parsed in documents:
         pending = [record for record in parsed.records if record.damage]
         damaged += len(pending)
-        pending = [r for r in pending if cache.get(parsed.document.sha256, r.page) is None]
         content = load_pdf(parsed.document) if pending else b""
         for record in pending:
-            tokens_in = estimate_input_tokens(content, record.page, record.text)
+            reference = reference_words(page_blocks(content, record.page), _boilerplate(parsed))
+            cached = _cached_attempts(parsed.document, record.page, cache, reference)
+            steps = [
+                (model, estimate_input_tokens(content, record.page, record.text, version))
+                for model, version in _steps_left(cached)
+            ]
+            if not steps:
+                continue
+            model, tokens_in = steps[0]
             tokens_out = math.ceil(len(record.text.encode("utf-8")) / 2) + 2_000
-            calls += 1
+            pages += 1
             input_tokens += tokens_in
             output_tokens += tokens_out
-            expected += cost_usd(PROVIDER, MODEL, tokens_in, tokens_out)
-            worst += cost_usd(PROVIDER, MODEL, tokens_in, MAX_OUTPUT_TOKENS)
-    return Estimate(damaged, calls, input_tokens, output_tokens, expected, worst)
+            expected += cost_usd(PROVIDER, model, tokens_in, tokens_out)
+            worst += sum(cost_usd(PROVIDER, m, n, MAX_OUTPUT_TOKENS) for m, n in steps)
+    return Estimate(damaged, pages, input_tokens, output_tokens, expected, worst)
 
 
 def vision_client(ledger: Ledger, run_id: str) -> tuple[BudgetedClient | None, str]:
@@ -299,7 +395,7 @@ def vision_client(ledger: Ledger, run_id: str) -> tuple[BudgetedClient | None, s
 
 
 class _Reader:
-    """Gets one page's answer from the cache or the model, and knows when to stop calling."""
+    """Asks the model about one page, caches the answer, and knows when to stop calling."""
 
     def __init__(self, cache: VisionCache, client: BudgetedClient | None, unavailable: str) -> None:
         self.cache = cache
@@ -307,23 +403,27 @@ class _Reader:
         self.stopped = "" if client else unavailable  # why no more calls are made
         self.errors_in_a_row = 0
         self.api_calls = 0
-        self.cache_hits = 0
 
     def read(
-        self, document: Document, record: PageRecord, content: bytes, reference: Counter[str]
+        self,
+        document: Document,
+        record: PageRecord,
+        content: bytes,
+        reference: Counter[str],
+        model: str,
+        prompt_version: str,
     ) -> CacheEntry | str:
-        """One damaged page -> its answer, or why there is none."""
-        cached = self.cache.get(document.sha256, record.page)
-        if cached is not None:
-            self.cache_hits += 1
-            return cached
+        """One damaged page and a step of the ladder -> the answer, or why there is none."""
         if self.client is None or self.stopped:
             return self.stopped
+        png = page_png(content, record.page, PROMPTS[prompt_version].dpi)
         try:
             result = self.client.call(
-                MODEL,
-                build_request(page_png(content, record.page), record.text),
-                estimated_input_tokens=estimate_input_tokens(content, record.page, record.text),
+                model,
+                build_request(png, record.text, prompt_version),
+                estimated_input_tokens=estimate_input_tokens(
+                    content, record.page, record.text, prompt_version
+                ),
                 max_output_tokens=MAX_OUTPUT_TOKENS,
             )
         except BudgetExceeded as error:
@@ -340,24 +440,24 @@ class _Reader:
         answer = result.output
         if not isinstance(answer, TextOutput):
             raise TypeError(f"expected TextOutput from the provider, got {type(answer)}")
-        fence = _FENCE.match(answer.text.strip())
-        output = (fence.group(1) if fence else answer.text).strip()
-        reason = rejection(output, answer.stop_reason, reference)
         entry = CacheEntry(
             pdf_sha256=document.sha256,
             page=record.page,
-            model=MODEL,
-            prompt_version=PROMPT_VERSION,
+            model=model,
+            prompt_version=prompt_version,
             document_id=record.document_id,
             run_id=self.client.run_id,
             input_tokens=result.input_tokens,
             output_tokens=result.output_tokens,
-            cost_usd=cost_usd(PROVIDER, MODEL, result.input_tokens, result.output_tokens),
+            cost_usd=cost_usd(PROVIDER, model, result.input_tokens, result.output_tokens),
             stop_reason=answer.stop_reason,
-            accepted=reason is None,
-            reason=reason,
-            output=output,
+            accepted=False,
+            reason=None,
+            output=answer.text,
+            guard_version=GUARD_VERSION,
         )
+        reason = _judge(entry, reference).reason
+        entry = replace(entry, accepted=reason is None, reason=reason)
         self.cache.add(entry)
         return entry
 
@@ -371,36 +471,53 @@ def escalate(
 ) -> VisionResult:
     """Parsed documents -> the same documents with every damaged page reread or flagged.
 
-    A cached answer is used without a call, even when there is no client. The guard runs on cached
-    answers too, so a page's text depends only on the PDF, the answer and this code. Without a
-    client (`unavailable` says why), after a budget refusal, or after MAX_ERRORS_IN_A_ROW failures,
-    the remaining uncached pages are flagged and the parse goes on.
+    The current guard first judges every cached answer to the page, whatever an older guard said.
+    If it accepts any, the one highest on LADDER is used and nothing is called, even with a client.
+    Otherwise the page climbs the steps not tried yet until an answer is accepted. So a page's text
+    depends only on the PDF, the answers and this code.
+
+    A step that gives no answer ends the climb and flags the page, so a dearer model never stands in
+    for a failed call: there is no client (`unavailable` says why), the budget refused, or the API
+    failed. After a budget refusal or MAX_ERRORS_IN_A_ROW failures nothing more is called.
     """
     reader = _Reader(cache, client, unavailable)
     flagged: list[tuple[str, int, str]] = []
-    entries: list[CacheEntry] = []
+    attempts: list[Attempt] = []
+    cache_hits = 0
     repaired: list[ParsedDocument] = []
     for parsed in documents:
         content = load_pdf(parsed.document) if any(r.damage for r in parsed.records) else b""
-        repeated = {normalise(strip_markup(line)) for line, _ in parsed.cleaning.patterns}
         records = []
         for record in parsed.records:
             if record.damage:
-                reference = reference_words(page_blocks(content, record.page), repeated)
-                answer = reader.read(parsed.document, record, content, reference)
-                if isinstance(answer, CacheEntry):
-                    entries.append(answer)
-                    reason = rejection(answer.output, answer.stop_reason, reference)
-                    if reason is None:
-                        record = update_record(record, answer.output, "vision")
+                reference = reference_words(page_blocks(content, record.page), _boilerplate(parsed))
+                tried = _cached_attempts(parsed.document, record.page, cache, reference)
+                cache_hits += len(tried)
+                no_answer = []
+                for model, version in _steps_left(tried):
+                    answer = reader.read(
+                        parsed.document, record, content, reference, model, version
+                    )
+                    if isinstance(answer, str):
+                        no_answer = [f"{model} {version}: {answer}"]
+                        break
+                    tried.append(_judge(answer, reference))
+                    if tried[-1].reason is None:
+                        break
+                attempts.extend(tried)
+                accepted = [attempt for attempt in tried if attempt.reason is None]
+                if accepted:
+                    record = update_record(record, accepted[0].entry.text, "vision")
                 else:
-                    reason = answer
-                if reason is not None:
-                    flagged.append((record.document_id, record.page, reason))
+                    rejected = [
+                        f"{a.entry.model} {a.entry.prompt_version}: {a.reason}" for a in tried
+                    ]
+                    reasons = "; ".join(rejected + no_answer)
+                    flagged.append((record.document_id, record.page, reasons))
                     record = update_record(record, record.text, "flagged")
             records.append(record)
         repaired.append(replace(parsed, records=records))
-    return VisionResult(repaired, flagged, entries, reader.api_calls, reader.cache_hits)
+    return VisionResult(repaired, flagged, attempts, reader.api_calls, cache_hits)
 
 
 # --- report ----------------------------------------------------------------------------------
@@ -435,6 +552,44 @@ def _spend(entries: list[CacheEntry], ledger: Ledger) -> str:
     return f"API calls of the runs that gave these answers, from {source}:\n\n{table}"
 
 
+def _verdicts(attempts: list[Attempt]) -> str:
+    """The attempts -> how the verdicts changed, and a table of each page with several answers."""
+    pages = Counter((a.entry.document_id, a.entry.page) for a in attempts)
+    used: set[tuple[str, int]] = set()
+    rows = []
+    for a in attempts:
+        page = (a.entry.document_id, a.entry.page)
+        is_used = a.reason is None and page not in used
+        if is_used:
+            used.add(page)
+        if pages[page] == 1 and a.entry.accepted and a.reason is None:
+            continue
+        rows.append(
+            [
+                f"{a.entry.document_id} p{a.entry.page}",
+                a.entry.model,
+                a.entry.prompt_version,
+                f"{a.entry.guard_version}: {a.entry.reason or 'accepted'}",
+                f"{a.recall:.3f}",
+                ", ".join(f"{word} ×{count}" for word, count in a.missing.most_common()) or "none",
+                f"no: {a.reason}" if a.reason else "yes",
+                "yes" if is_used else "no",
+                f"{a.entry.cost_usd:.4f}",
+            ]
+        )
+    before = sum(a.entry.accepted for a in attempts)
+    now = sum(a.reason is None for a in attempts)
+    summary = (
+        f"{len(attempts)} answers to {len(pages)} pages. Accepted when answered: {before}. "
+        f"Accepted by the current guard, {GUARD_VERSION}: {now}."
+    )
+    if not rows:
+        return summary
+    header = ["page", "model", "prompt", "verdict when answered", "recall now", "missing words now"]
+    header += ["accepted now", "used", "cost (USD)"]
+    return f"{summary}\n\n{markdown_table(header, rows)}"
+
+
 def render_repair_section(
     before: list[ParsedDocument], result: VisionResult, ledger: Ledger
 ) -> str:
@@ -457,6 +612,7 @@ def render_repair_section(
     flagged = "\n".join(
         f"- {document_id} p{page}: {why}" for document_id, page, why in result.flagged
     )
+    steps = "; ".join(f"{model} with {v} ({PROMPTS[v].dpi} dpi)" for model, v in LADDER)
     return f"""## Formula repair
 
 A page is **damaged** when its text, markup aside, has any of: U+FFFD; a Malayalam or Sinhala
@@ -475,15 +631,33 @@ vision hold a Markdown table.
   if that text is itself sound and drops no math letter.
 - **page**: the whole page becomes plain text, only if it has no Markdown table and its plain text
   is sound.
-- **vision**: {MODEL} reread the page image ({DPI} dpi, prompt {PROMPT_VERSION}). Its answer is
-  accepted only if it has no damage and keeps at least {MIN_RECALL:.0%} of the words in the PDF's
-  plain text. Words set in a math font are left out of that check, so **it does not prove that a
-  formula is right**.
+- **vision**: a model reread the page image. Its answer is accepted only if it has no damage and
+  keeps at least {MIN_RECALL:.0%} of the words in the PDF's plain text. Words set in a math font are
+  left out of that check, so **it does not prove that a formula is right**. The steps, each tried
+  only if the guard rejected the answer before it: {steps}.
 - **flagged**: still damaged; the text from the rung before is kept.
 
-{_spend(result.entries, ledger)}
+{_spend([attempt.entry for attempt in result.attempts], ledger)}
+
+### Verdicts, then and now
+
+{_verdicts(result.attempts)}
+
+The table lists the pages with more than one answer or a rejected one. Of a page's accepted answers,
+the first on the list of steps is used.
+
+**Finding.** Escalation showed identical failures across models, so the check was wrong. Guard v1
+took `10years` as one word, and it glued a superscript to the number before it (1-1² became `1-12`).
+Guard v2 splits digits from letters and joins the PDF's text spans with spaces. The limit of
+{MIN_RECALL:.0%} did not change.
 
 ### Flagged pages
 
 {flagged or "- none"}
+
+### Known improvement: formula-only crops
+
+A model now retypes a whole page to repair one formula, so it can also change sound text, and the
+guard has to compare the whole page. Sending only a crop of each damaged formula, and replacing only
+that text, would leave the rest of the page untouched.
 """

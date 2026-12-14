@@ -17,7 +17,6 @@ from rag_eval.parsing import (
     write_pages,
 )
 from rag_eval.vision import (
-    MODEL,
     VisionCache,
     escalate,
     estimate,
@@ -63,13 +62,14 @@ def main() -> int:
 
         cost = estimate(parsed, cache, load_pdf)
         print(
-            f"Vision estimate: {cost.damaged_pages} damaged pages, {cost.calls} calls to {MODEL}: "
+            f"Vision estimate: {cost.damaged_pages} damaged pages, {cost.pages_to_send} to send: "
             f"~{cost.input_tokens:,} input + ~{cost.output_tokens:,} output tokens, "
-            f"~${cost.expected_usd:.2f}, at most ${cost.worst_case_usd:.2f}",
+            f"~${cost.expected_usd:.3f} if each next answer passes, "
+            f"at most ${cost.worst_case_usd:.3f} if every page climbs to the last model",
             flush=True,
         )
         client, unavailable = None, "vision is off (--no-vision)"
-        if cost.calls and not args.no_vision:
+        if cost.pages_to_send and not args.no_vision:
             run_id = f"m2-vision-{datetime.now(UTC).date().isoformat()}"
             client, unavailable = vision_client(ledger, run_id)
         result = escalate(parsed, cache, load_pdf, client, unavailable)
