@@ -123,3 +123,10 @@ column and label (e.g. rbi-13399 p30, Tables 9 and 10), while pdfplumber split o
 headers and columns. Text pages: tie. Known gap: on rbi-13167 p11 and rbi-13319 p11 some
 tables come out as text, with no words lost (100% recall). Trade-off accepted: AGPL licence,
 onnxruntime dependency.
+
+**Correction (2026-12-14).** The known gap above is not on those two pages. Checked against
+`page.png`: rbi-13167 p11 is numbered prose with no table, and the one table on rbi-13319 p11 did
+come out as a Markdown table (its empty last row was dropped). The 5 and 6 "tables" counted there
+were false detections by pdfplumber, which also chose the TABLE pages. The choice of pymupdf4llm
+stands. Its real gap is formulas: 37 pages have formulas with lost symbols or doubled letters, and
+the PDFs' own text layer is wrong there too. See `m2-parse-report.md` and `docs/sessions/S06-m2.md`.

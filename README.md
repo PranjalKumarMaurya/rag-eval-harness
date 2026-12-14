@@ -90,7 +90,7 @@ as the running "Reserve Bank of India (…) Directions" header and the page numb
 with under 50 characters is flagged `low_text` and kept. The command writes
 `data/parsed/pages.jsonl`, which Git ignores, and the committed report
 [`docs/results/m2-parse-report.md`](docs/results/m2-parse-report.md), and prints the JSONL's
-SHA-256. A rerun on the same PDFs gives the same bytes. The full corpus takes about 35 minutes
+SHA-256. A rerun on the same PDFs gives the same bytes. The full corpus takes about 25 minutes
 on a laptop CPU.
 
 ### Formula repair

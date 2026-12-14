@@ -5,13 +5,13 @@
 URL. Parser: pymupdf4llm 2.2 on PyMuPDF 2.2, layout engine,
 OCR off. Each PDF is checked against its manifest SHA-256 before parsing.
 
-pages.jsonl SHA-256: `4d2b40198f5299a3c5d06954e42e1a9ec9b55d04524ca01b72aa8e45c9e5fd6e`
+pages.jsonl SHA-256: `823169db0fbb9b0ab987f8c3e78c1f98d992f7433e7ccba3f65e9a74956c5ffe`
 
 ## Corpus totals
 
 | documents | pages | chars | approx. tokens (chars / 4) | low_text pages | repeated lines removed | page numbers removed |
 | --- | --- | --- | --- | --- | --- | --- |
-| 37 | 2641 | 4,816,739 | 1,204,184 | 1 | 164 | 2576 |
+| 37 | 2641 | 4,813,014 | 1,203,253 | 1 | 164 | 2576 |
 
 ## Per document
 
@@ -27,7 +27,7 @@ pages.jsonl SHA-256: `4d2b40198f5299a3c5d06954e42e1a9ec9b55d04524ca01b72aa8e45c9
 | rbi-13144 | 30 | 52,649 | 0 | 0 | 29 |
 | rbi-13145 | 61 | 110,456 | 0 | 0 | 61 |
 | rbi-13146 | 52 | 94,898 | 0 | 0 | 50 |
-| rbi-13147 | 174 | 325,737 | 0 | 0 | 173 |
+| rbi-13147 | 174 | 325,528 | 0 | 0 | 173 |
 | rbi-13148 | 94 | 158,909 | 0 | 0 | 93 |
 | rbi-13149 | 20 | 30,821 | 0 | 0 | 19 |
 | rbi-13150 | 48 | 93,428 | 0 | 0 | 47 |
@@ -39,7 +39,7 @@ pages.jsonl SHA-256: `4d2b40198f5299a3c5d06954e42e1a9ec9b55d04524ca01b72aa8e45c9
 | rbi-13156 | 153 | 296,959 | 0 | 0 | 152 |
 | rbi-13157 | 25 | 47,862 | 0 | 0 | 24 |
 | rbi-13158 | 8 | 11,071 | 0 | 0 | 7 |
-| rbi-13159 | 414 | 822,497 | 0 | 0 | 413 |
+| rbi-13159 | 414 | 822,255 | 0 | 0 | 413 |
 | rbi-13160 | 41 | 66,362 | 0 | 0 | 40 |
 | rbi-13161 | 68 | 113,291 | 0 | 0 | 66 |
 | rbi-13162 | 37 | 68,834 | 0 | 0 | 37 |
@@ -50,10 +50,10 @@ pages.jsonl SHA-256: `4d2b40198f5299a3c5d06954e42e1a9ec9b55d04524ca01b72aa8e45c9
 | rbi-13167 | 14 | 28,333 | 0 | 0 | 0 |
 | rbi-13168 | 37 | 65,158 | 0 | 0 | 36 |
 | rbi-13319 | 12 | 17,650 | 0 | 0 | 12 |
-| rbi-13399 | 85 | 163,321 | 0 | 84 | 84 |
-| rbi-13400 | 81 | 146,788 | 1 | 80 | 80 |
+| rbi-13399 | 85 | 162,961 | 0 | 84 | 84 |
+| rbi-13400 | 81 | 146,882 | 1 | 80 | 80 |
 | rbi-13705 | 49 | 95,597 | 0 | 0 | 48 |
-| rbi-13729 | 29 | 49,973 | 0 | 0 | 26 |
+| rbi-13729 | 29 | 46,965 | 0 | 0 | 26 |
 
 ## Cleaning rules
 
@@ -64,6 +64,49 @@ pages.jsonl SHA-256: `4d2b40198f5299a3c5d06954e42e1a9ec9b55d04524ca01b72aa8e45c9
   bare number anywhere else stays: it may be body text.
 - A page with fewer than 50 characters after cleaning is flagged `low_text` and kept.
 
+## Formula repair
+
+A page is **damaged** when its text, markup aside, has any of: U+FFFD; a Malayalam or Sinhala
+letter (the PDFs store large math symbols under those codes); a run of math letters in which every
+letter is doubled; a Hindi word with a foreign letter inside.
+
+| stage | damaged pages |
+| --- | --- |
+| after cleaning | 75 |
+| after the deterministic repair | 37 |
+| after vision | 2 |
+
+20 of the 37 pages left for vision hold a Markdown table.
+
+| repair | pages |
+| --- | --- |
+| none | 2566 |
+| lines | 38 |
+| page | 0 |
+| vision | 35 |
+| flagged | 2 |
+
+- **lines**: the known Hindi letterhead is corrected, and a damaged line outside a table is
+  replaced by the most similar run of plain PDF lines (difflib ratio of at least 0.95),
+  if that text is itself sound and drops no math letter.
+- **page**: the whole page becomes plain text, only if it has no Markdown table and its plain text
+  is sound.
+- **vision**: claude-haiku-5-5 reread the page image (150 dpi, prompt m2-formula-v1). Its answer is
+  accepted only if it has no damage and keeps at least 98% of the words in the PDF's
+  plain text. Words set in a math font are left out of that check, so **it does not prove that a
+  formula is right**.
+- **flagged**: still damaged; the text from the rung before is kept.
+
+API calls of the runs that gave these answers, from the spend ledger:
+
+| run | API calls | input tokens | output tokens | cost (USD) |
+| --- | --- | --- | --- | --- |
+| m2-vision-2026-12-14 | 37 | 157,712 | 42,550 | 0.0370 |
+
+### Flagged pages
+
+- rbi-13399 p71: word recall 0.900 is below 0.98
+- rbi-13729 p25: word recall 0.979 is below 0.98
 
 ## Low-text pages
 
