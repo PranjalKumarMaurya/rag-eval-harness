@@ -17,11 +17,16 @@ from rag_eval.parsing import (
     write_pages,
 )
 from rag_eval.vision import (
+    ManifestError,
     VisionCache,
+    check_cache,
     escalate,
     estimate,
+    read_manifest,
     render_repair_section,
+    updated_manifest,
     vision_client,
+    write_manifest,
 )
 
 
@@ -33,6 +38,11 @@ def main() -> int:
         action="store_true",
         help="make no API call; damaged pages without a cached answer are flagged",
     )
+    parser.add_argument(
+        "--update-manifest",
+        action="store_true",
+        help="accept cached answers that data/vision_manifest.json does not list, and list them",
+    )
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parents[1]
@@ -40,7 +50,8 @@ def main() -> int:
     pages_path = root / "data" / "parsed" / "pages.jsonl"
     report_path = root / "docs" / "results" / "m2-parse-report.md"
     ledger = Ledger(root / "runs")
-    cache = VisionCache(root / "data" / "vision_cache.jsonl")
+    cache = VisionCache(root / "data" / "vision_cache.jsonl")  # local only: it holds RBI's text
+    manifest_path = root / "data" / "vision_manifest.json"
 
     def load_pdf(document: Document) -> bytes:
         return read_verified_pdf(document, raw_dir)
@@ -60,6 +71,9 @@ def main() -> int:
                 flush=True,
             )
 
+        manifest = read_manifest(manifest_path)
+        if not args.update_manifest:
+            check_cache(parsed, cache, manifest, load_pdf)
         cost = estimate(parsed, cache, load_pdf)
         print(
             f"Vision estimate: {cost.damaged_pages} damaged pages, {cost.pages_to_send} to send: "
@@ -73,13 +87,14 @@ def main() -> int:
             run_id = f"m2-vision-{datetime.now(UTC).date().isoformat()}"
             client, unavailable = vision_client(ledger, run_id)
         result = escalate(parsed, cache, load_pdf, client, unavailable)
-    except (CorpusError, ParsingError) as error:
+    except (CorpusError, ParsingError, ManifestError) as error:
         print(error, file=sys.stderr)
         return 1
 
     stats = [document.stats for document in result.documents]
     records = [record for document in result.documents for record in document.records]
     sha256 = write_pages(records, pages_path)
+    write_manifest(updated_manifest(parsed, result, manifest), manifest_path)
     report = render_report(stats, sha256, render_repair_section(parsed, result, ledger))
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(report, encoding="utf-8")

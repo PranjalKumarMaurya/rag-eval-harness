@@ -1,0 +1,335 @@
+[
+  {
+    "document_id": "rbi-13147",
+    "page": 97,
+    "pdf_sha256": "f7ead6579b5e79bb0356c2b99b3c7287268331a2053c63913552a2a081f6793f",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "a8f6ee8e7d636dce9b87c4867af7957f69c42892fee00170db63efbe101bf2c6"
+  },
+  {
+    "document_id": "rbi-13147",
+    "page": 153,
+    "pdf_sha256": "f7ead6579b5e79bb0356c2b99b3c7287268331a2053c63913552a2a081f6793f",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "2930991cab88ba14f33cfea42de124942c9bfcd4b985afda4e2fcf813a05f246"
+  },
+  {
+    "document_id": "rbi-13159",
+    "page": 97,
+    "pdf_sha256": "206b2dc8d970b002282f7e6e9b544bdb4bea76d25a1a69ae7d8a7051b0dbb548",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "192050e9c49de40fc4d2e2880edf68ff92e0102e9a0b5380a37e824cb3392892"
+  },
+  {
+    "document_id": "rbi-13159",
+    "page": 151,
+    "pdf_sha256": "206b2dc8d970b002282f7e6e9b544bdb4bea76d25a1a69ae7d8a7051b0dbb548",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "1230cb1d69ee677d43db5b677175c94cb99e04e391bd927e95a624fc41afe9ad"
+  },
+  {
+    "document_id": "rbi-13159",
+    "page": 155,
+    "pdf_sha256": "206b2dc8d970b002282f7e6e9b544bdb4bea76d25a1a69ae7d8a7051b0dbb548",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "c2a96b4e41be0341015305499807cce4cdf08d4883dbc26e6b8ef14ebbf77b60"
+  },
+  {
+    "document_id": "rbi-13159",
+    "page": 156,
+    "pdf_sha256": "206b2dc8d970b002282f7e6e9b544bdb4bea76d25a1a69ae7d8a7051b0dbb548",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "cca03c2cc433332a0eee9dd98510d6a6b66023c718ad56d2282085ed9809c6d5"
+  },
+  {
+    "document_id": "rbi-13159",
+    "page": 158,
+    "pdf_sha256": "206b2dc8d970b002282f7e6e9b544bdb4bea76d25a1a69ae7d8a7051b0dbb548",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "b2aeea89cf0eeae63cdef8cd060a05b58fea8104aa5cb6ab74eb11cbc5cf25ae"
+  },
+  {
+    "document_id": "rbi-13159",
+    "page": 209,
+    "pdf_sha256": "206b2dc8d970b002282f7e6e9b544bdb4bea76d25a1a69ae7d8a7051b0dbb548",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "d5f075f74a00f5c38bf5eafe739478da3495243d05054c6090d64b149fcc2006"
+  },
+  {
+    "document_id": "rbi-13159",
+    "page": 210,
+    "pdf_sha256": "206b2dc8d970b002282f7e6e9b544bdb4bea76d25a1a69ae7d8a7051b0dbb548",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "c83d6070b1ed3719387bb0f3214579426041a22e411daa4bdc54e935ece0d72c"
+  },
+  {
+    "document_id": "rbi-13399",
+    "page": 11,
+    "pdf_sha256": "475c7a073b94571a87d16b0e7f1522fdca1897ea998295d436a3070bad2eab20",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "9f8e1ddc0b3bfc98d5af6145c17c06395de17f9144f7ff4a771538a40151994f"
+  },
+  {
+    "document_id": "rbi-13399",
+    "page": 39,
+    "pdf_sha256": "475c7a073b94571a87d16b0e7f1522fdca1897ea998295d436a3070bad2eab20",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "58b3b5241a7a938f126d14b7c6ee3845f165ac7a2b5fc15379c9d03c4f4514ce"
+  },
+  {
+    "document_id": "rbi-13399",
+    "page": 61,
+    "pdf_sha256": "475c7a073b94571a87d16b0e7f1522fdca1897ea998295d436a3070bad2eab20",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "ec2e0fa8f9d44eae31a349887a4f7737a068a6123f9bb2bf0e20e3e230ccaf94"
+  },
+  {
+    "document_id": "rbi-13399",
+    "page": 62,
+    "pdf_sha256": "475c7a073b94571a87d16b0e7f1522fdca1897ea998295d436a3070bad2eab20",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "9ec1378cffba0af875a00a59bd0eb1b68b36a8d5f257a5c4ec7c6dc9e7d513ad"
+  },
+  {
+    "document_id": "rbi-13399",
+    "page": 67,
+    "pdf_sha256": "475c7a073b94571a87d16b0e7f1522fdca1897ea998295d436a3070bad2eab20",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "be701a2f52f1280b31dfc43ff175699632b9b9dfef11f27b12f489f62462c246"
+  },
+  {
+    "document_id": "rbi-13399",
+    "page": 71,
+    "pdf_sha256": "475c7a073b94571a87d16b0e7f1522fdca1897ea998295d436a3070bad2eab20",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "1978456de58112cb561241356960f4f08e280998072f60b47a4a10fe974550f9"
+  },
+  {
+    "document_id": "rbi-13399",
+    "page": 72,
+    "pdf_sha256": "475c7a073b94571a87d16b0e7f1522fdca1897ea998295d436a3070bad2eab20",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "5c3097e856a0860838e38a51828b9b6afec61d4620a83b95459d25391becfe89"
+  },
+  {
+    "document_id": "rbi-13399",
+    "page": 73,
+    "pdf_sha256": "475c7a073b94571a87d16b0e7f1522fdca1897ea998295d436a3070bad2eab20",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "aa033e6d10939a6d69ad2b4a3fb7a0366f0d3577f8d9a6fd453f8036282e8a53"
+  },
+  {
+    "document_id": "rbi-13399",
+    "page": 83,
+    "pdf_sha256": "475c7a073b94571a87d16b0e7f1522fdca1897ea998295d436a3070bad2eab20",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "4bf1fb5483746d3aa01f5fde42797f2ef6c0637cce84264ee06a1e0b77c67627"
+  },
+  {
+    "document_id": "rbi-13400",
+    "page": 46,
+    "pdf_sha256": "5502230de716c6011676ae800cb05dab0331908830961de00575772dbd31e86d",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "c94b7f12aff763d36cf1aa5c7f20e94d4c2e9e2fb2ea36fd854ccbe1530ff9ec"
+  },
+  {
+    "document_id": "rbi-13400",
+    "page": 47,
+    "pdf_sha256": "5502230de716c6011676ae800cb05dab0331908830961de00575772dbd31e86d",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "f5eecbd990af2410f5a34179b99a136d0f5ec65c365ba91fd5ec5fbd5f59d8ae"
+  },
+  {
+    "document_id": "rbi-13729",
+    "page": 7,
+    "pdf_sha256": "ee6c4616f878e7b59ec18cca3faea43eec979663b52b7638f324e0de51bd722d",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "97e4af66d0690da42e1094919eecc47e9b8a34e8249a37f3892de96862e4bd17"
+  },
+  {
+    "document_id": "rbi-13729",
+    "page": 8,
+    "pdf_sha256": "ee6c4616f878e7b59ec18cca3faea43eec979663b52b7638f324e0de51bd722d",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "185d4848cfccee2d5609c8cd643970f889d3a158edf9606ac94d4509bc7efba7"
+  },
+  {
+    "document_id": "rbi-13729",
+    "page": 9,
+    "pdf_sha256": "ee6c4616f878e7b59ec18cca3faea43eec979663b52b7638f324e0de51bd722d",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "66bd00b74eedb8adad17eeb242f840661209381283ffe9159c1c77de5ce90e7c"
+  },
+  {
+    "document_id": "rbi-13729",
+    "page": 11,
+    "pdf_sha256": "ee6c4616f878e7b59ec18cca3faea43eec979663b52b7638f324e0de51bd722d",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "353df1f9ea7cf87caad286cab851cb4dcab440aefd9b8df4856a3d9eef680ae8"
+  },
+  {
+    "document_id": "rbi-13729",
+    "page": 14,
+    "pdf_sha256": "ee6c4616f878e7b59ec18cca3faea43eec979663b52b7638f324e0de51bd722d",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "e784b4fec5d4f3259f2dc4f3a0453f25eaecd4dbae0207a9f9dff288c55b1617"
+  },
+  {
+    "document_id": "rbi-13729",
+    "page": 15,
+    "pdf_sha256": "ee6c4616f878e7b59ec18cca3faea43eec979663b52b7638f324e0de51bd722d",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "e7e9fd092043608336ff9cfdb0beafb7096a50b2e222e6b5d3a44ab53bd97f2a"
+  },
+  {
+    "document_id": "rbi-13729",
+    "page": 16,
+    "pdf_sha256": "ee6c4616f878e7b59ec18cca3faea43eec979663b52b7638f324e0de51bd722d",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "0e880532b8d9ce382336fedef2a9f3c2dbc21eec16ab2edd5fe4fddf01c11f1b"
+  },
+  {
+    "document_id": "rbi-13729",
+    "page": 17,
+    "pdf_sha256": "ee6c4616f878e7b59ec18cca3faea43eec979663b52b7638f324e0de51bd722d",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "f2ccadf2dda65058d6ee6775317e6e5c11cabc074a12e08f8234040e8569d1d7"
+  },
+  {
+    "document_id": "rbi-13729",
+    "page": 18,
+    "pdf_sha256": "ee6c4616f878e7b59ec18cca3faea43eec979663b52b7638f324e0de51bd722d",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "d8180012a11f76624a2f77bf414a538d0009d108ceb53367a5a0d1f03fc071df"
+  },
+  {
+    "document_id": "rbi-13729",
+    "page": 21,
+    "pdf_sha256": "ee6c4616f878e7b59ec18cca3faea43eec979663b52b7638f324e0de51bd722d",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "b2b2acfb04a84575e65592905e5db0155a506d0094a31cb12c2a35ee6d24ecba"
+  },
+  {
+    "document_id": "rbi-13729",
+    "page": 22,
+    "pdf_sha256": "ee6c4616f878e7b59ec18cca3faea43eec979663b52b7638f324e0de51bd722d",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "739e81c5b1a617aebd86f0cc925ea4b131fd48e0867266bfcb9e5f3e1b91e871"
+  },
+  {
+    "document_id": "rbi-13729",
+    "page": 23,
+    "pdf_sha256": "ee6c4616f878e7b59ec18cca3faea43eec979663b52b7638f324e0de51bd722d",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "89cdff3c53024b5d2d26129e18926786e4a4efa6984d2398262787f705aba50f"
+  },
+  {
+    "document_id": "rbi-13729",
+    "page": 24,
+    "pdf_sha256": "ee6c4616f878e7b59ec18cca3faea43eec979663b52b7638f324e0de51bd722d",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "82f979ce37ed7b33beb05831325d0702503528d40f275c1e4404e79932659e8c"
+  },
+  {
+    "document_id": "rbi-13729",
+    "page": 25,
+    "pdf_sha256": "ee6c4616f878e7b59ec18cca3faea43eec979663b52b7638f324e0de51bd722d",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "2a293d075849f9e5cfdcd7a1f5ffce10889b5227f209099d24de7c527f51f25d"
+  },
+  {
+    "document_id": "rbi-13729",
+    "page": 26,
+    "pdf_sha256": "ee6c4616f878e7b59ec18cca3faea43eec979663b52b7638f324e0de51bd722d",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "61402a2f97f69dd53119a1de2d5221efe5c3a4ec68456a5aa2dfc5ede09cde9a"
+  },
+  {
+    "document_id": "rbi-13729",
+    "page": 28,
+    "pdf_sha256": "ee6c4616f878e7b59ec18cca3faea43eec979663b52b7638f324e0de51bd722d",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "fcd8e86672b04858d0b5e04653f9e0c27fd5fa3ca1cd6a0202c0ba7f0fce0b25"
+  },
+  {
+    "document_id": "rbi-13729",
+    "page": 29,
+    "pdf_sha256": "ee6c4616f878e7b59ec18cca3faea43eec979663b52b7638f324e0de51bd722d",
+    "model": "claude-haiku-5-5",
+    "prompt_version": "m2-formula-v1",
+    "guard_version": "m2-guard-v4",
+    "answer_sha256": "7a28382d338bbcc979f1cb575c559d9f2cb7658c57dccb6da21450183f17e5ca"
+  }
+]

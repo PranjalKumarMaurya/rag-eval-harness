@@ -19,16 +19,21 @@ from rag_eval.vision import (
     LADDER,
     MAX_OUTPUT_TOKENS,
     PROMPTS,
+    ManifestError,
     VisionCache,
     build_reference,
+    check_cache,
     escalate,
     estimate,
     numbers,
+    read_manifest,
     rejection,
     render_repair_section,
+    updated_manifest,
     vision_client,
     word_recall,
     words,
+    write_manifest,
 )
 
 PROSE = "The exposure amount after risk mitigation shall be calculated by a bank each quarter."
@@ -357,6 +362,67 @@ def test_cache_line_holds_the_key_the_cost_and_the_verdict(cache, make_client, f
     assert entry["cost_usd"] == pytest.approx(0.0009)  # 4,000 x $0.10 + 1,000 x $0.50 per MTok
     assert entry["accepted"] is False
     assert "word recall" in entry["reason"]
+
+
+# --- the manifest ----------------------------------------------------------------------------
+
+
+def manifest_after(texts, cache, client, manifest=()):
+    """Escalate the pages -> the manifest that run would write."""
+    parsed, _ = make_parsed(texts)
+    result, _ = run(texts, cache, client, "no key")
+    return updated_manifest([parsed], result, list(manifest))
+
+
+def check(texts, cache, manifest):
+    parsed, content = make_parsed(texts)
+    check_cache([parsed], cache, manifest, lambda document: content)
+
+
+def test_manifest_lists_the_accepted_answer_by_hash_and_never_its_text(
+    cache, make_client, fake_provider, tmp_path
+):
+    answer = f"```markdown\n{GOOD}\n```"
+    fake_provider.answers = [TextOutput(answer, "end_turn")]
+    path = tmp_path / "vision_manifest.json"
+    write_manifest(manifest_after([PROSE, DAMAGED], cache, make_client()), path)
+    parsed, _ = make_parsed([PROSE, DAMAGED])
+    assert json.loads(path.read_text(encoding="utf-8")) == [
+        {
+            "document_id": "rbi-90001",
+            "page": 2,
+            "pdf_sha256": parsed.document.sha256,
+            "model": HAIKU,
+            "prompt_version": "m2-formula-v1",
+            "guard_version": GUARD_VERSION,
+            "answer_sha256": hashlib.sha256(answer.encode("utf-8")).hexdigest(),  # as given
+        }
+    ]
+    assert PROSE not in path.read_text(encoding="utf-8")
+    check([PROSE, DAMAGED], cache, read_manifest(path))  # raises nothing
+
+
+def test_a_changed_or_unlisted_cached_answer_stops_the_run(cache, make_client):
+    manifest = manifest_after([DAMAGED], cache, make_client())
+    with pytest.raises(ManifestError, match="rbi-90001 p1"):
+        check([DAMAGED], cache, [])
+    edited = cache.path.read_text(encoding="utf-8").replace("each quarter", "each quarter ")
+    cache.path.write_text(edited, encoding="utf-8")
+    with pytest.raises(ManifestError, match="--update-manifest"):
+        check([DAMAGED], VisionCache(cache.path), manifest)
+
+
+def test_a_newer_guard_that_accepts_the_same_answer_still_matches(cache, make_client):
+    [entry] = manifest_after([DAMAGED], cache, make_client())
+    check([DAMAGED], cache, [dataclasses.replace(entry, guard_version="m2-guard-v1")])
+
+
+def test_without_a_cache_nothing_is_checked_and_the_manifest_survives(cache, make_client, tmp_path):
+    manifest = manifest_after([DAMAGED], cache, make_client())
+    empty = VisionCache(tmp_path / "none.jsonl")
+    check([DAMAGED], empty, manifest)
+    assert manifest_after([DAMAGED], empty, None, manifest) == manifest  # no key: page flagged
+    assert manifest_after([PROSE], empty, None, manifest) == []  # the page is not damaged any more
 
 
 # --- the ladder: Haiku v1, Haiku v2, Sonnet v2 ------------------------------------------------

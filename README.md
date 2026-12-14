@@ -104,8 +104,16 @@ rejected gets a stricter prompt with a sharper image, first on Haiku 5.5 and the
 that fails too, the page keeps its text and is marked `flagged`. The check cannot prove that a
 formula is right, because it does not look at its letters or layout.
 
-Paid answers are stored in `data/vision_cache.jsonl`, which is committed, so a rerun on the same PDFs
-makes no API call and needs no key. Only new damaged pages need keys:
+Paid answers are stored in `data/vision_cache.jsonl`, so a rerun on the same PDFs makes no API call
+and needs no key. That file is converted RBI text, so Git ignores it (see [License](#license)). The
+repository commits `data/vision_manifest.json` instead: the page, PDF checksum, model, prompt version
+and guard version of each accepted answer, and the SHA-256 of its text.
+
+- With a cache, the answers must match the manifest. If they don't, the run stops before any call.
+- Without a cache, the run asks the models again and lists the new answers in the manifest. A model
+  does not always give the same answer, so the pages may differ from the committed report.
+
+Only pages without an accepted answer need keys:
 
 ```sh
 uv run --env-file .env python scripts/parse_corpus.py   # prints the cost estimate before any call
@@ -129,7 +137,8 @@ CI runs the same checks on every pull request and on every push to `main` (job `
   - `vision.py`: rereads pages with damaged formulas with a vision model, with a guard and a cache
   - `llm/`: the only place that calls paid APIs. It holds the price table, ledger, budget guard and client.
 - `scripts/`: command-line entry points
-- `data/`: corpus sources, manifest, and gitignored downloads
+- `data/`: corpus sources and manifest, the vision manifest, and gitignored downloads and answers
+- `experiments/`: scripts behind a decision or a results table, such as the guard's damage test
 - `tests/`: mirrors `src/`
 - `runs/` (gitignored): per-run call logs and the spend ledger
 - `docs/sessions/`: one report per build session
@@ -139,6 +148,14 @@ CI runs the same checks on every pull request and on every push to `main` (job `
 Project code is MIT licensed. [Project license](LICENSE)
 
 The corpus documents are published by the Reserve Bank of India on
-[rbi.org.in](https://www.rbi.org.in/). This repository does not redistribute them. It commits
-only each document's public page, PDF URL, and checksum, and the scripts download the PDFs from
-RBI's site.
+[rbi.org.in](https://www.rbi.org.in/). Text © Reserve Bank of India. This repository does not
+redistribute the documents. It commits only each document's public page, PDF URL, and checksum, and
+the scripts download the PDFs from RBI's site. The links in `data/manifest.csv` point to RBI's public
+pages and PDFs.
+
+RBI's [website policy](https://www.rbi.org.in/Scripts/Disclaimer.aspx) (checked 2026-12-15) says that
+its material "may be reproduced accurately and without modification", "subject to appropriate
+acknowledgement of the RBI as the source". The parsed pages and the vision answers are converted text:
+Markdown, with formulas rewritten as LaTeX. They are not copies without modification, so they stay on
+your machine and only their hashes are committed. The reports in `docs/` quote short passages to show
+what the parser got right or wrong.

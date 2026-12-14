@@ -1,6 +1,7 @@
 """The last repair rung: a vision model rereads pages whose text layer cannot repair them."""
 
 import base64
+import hashlib
 import json
 import math
 import re
@@ -337,6 +338,10 @@ class VisionCache:
         """PDF hash, page, model and prompt version -> the cached answer, if any."""
         return self._entries.get((pdf_sha256, page, model, prompt_version))
 
+    def entries(self) -> list[CacheEntry]:
+        """-> every cached answer, oldest first."""
+        return list(self._entries.values())
+
     def add(self, entry: CacheEntry) -> None:
         """Remember an answer and append it to the file at once, so a crash loses none."""
         self._entries[entry.key] = entry
@@ -383,6 +388,15 @@ class VisionResult:
     attempts: list[Attempt]  # in the order they were made
     api_calls: int
     cache_hits: int
+
+    @property
+    def used(self) -> list[Attempt]:
+        """-> the answer each repaired page uses: the first accepted one, in LADDER order."""
+        first: dict[tuple[str, int], Attempt] = {}
+        for attempt in self.attempts:
+            if attempt.reason is None:
+                first.setdefault((attempt.entry.document_id, attempt.entry.page), attempt)
+        return list(first.values())
 
 
 def _judge(entry: CacheEntry, reference: Reference) -> Attempt:
@@ -446,6 +460,111 @@ def estimate(documents: list[ParsedDocument], cache: VisionCache, load_pdf: Load
             expected += cost_usd(PROVIDER, model, tokens_in, tokens_out)
             worst += sum(cost_usd(PROVIDER, m, n, MAX_OUTPUT_TOKENS) for m, n in steps)
     return Estimate(damaged, pages, input_tokens, output_tokens, expected, worst)
+
+
+# --- the manifest ----------------------------------------------------------------------------
+
+
+class ManifestError(RuntimeError):
+    """The local answers are not the ones the committed manifest lists."""
+
+
+@dataclass(frozen=True)
+class ManifestEntry:
+    """One accepted answer without its text (fields = JSON keys).
+
+    The answers are converted RBI text, so the repository commits only their hashes.
+    """
+
+    document_id: str
+    page: int
+    pdf_sha256: str
+    model: str
+    prompt_version: str
+    guard_version: str
+    answer_sha256: str  # of the answer exactly as the model gave it
+
+
+def _manifest_entry(attempt: Attempt) -> ManifestEntry:
+    """An accepted answer -> its manifest entry, under the current guard."""
+    entry = attempt.entry
+    digest = hashlib.sha256(entry.output.encode("utf-8")).hexdigest()
+    return ManifestEntry(
+        document_id=entry.document_id,
+        page=entry.page,
+        pdf_sha256=entry.pdf_sha256,
+        model=entry.model,
+        prompt_version=entry.prompt_version,
+        guard_version=GUARD_VERSION,
+        answer_sha256=digest,
+    )
+
+
+def read_manifest(path: Path) -> list[ManifestEntry]:
+    """Manifest path -> its entries; none if the file does not exist."""
+    if not path.exists():
+        return []
+    return [ManifestEntry(**item) for item in json.loads(path.read_text(encoding="utf-8"))]
+
+
+def write_manifest(entries: list[ManifestEntry], path: Path) -> None:
+    """Entries -> the manifest file, sorted by document and page."""
+    ordered = sorted(entries, key=lambda entry: (entry.document_id, entry.page))
+    text = json.dumps([asdict(entry) for entry in ordered], indent=2)
+    path.write_text(text + "\n", encoding="utf-8")
+
+
+def check_cache(
+    documents: list[ParsedDocument],
+    cache: VisionCache,
+    manifest: list[ManifestEntry],
+    load_pdf: LoadPdf,
+) -> None:
+    """Parsed documents, local answers and the manifest -> nothing, or a ManifestError.
+
+    Runs before any call. For every damaged page, the cached answer that would be used must be the
+    one in the manifest. A page without a usable cached answer is not an error: it goes to vision.
+    """
+    listed = {(entry.document_id, entry.page): entry for entry in manifest}
+    wrong = []
+    for parsed in documents:
+        pending = [record for record in parsed.records if record.damage]
+        content = load_pdf(parsed.document) if pending else b""
+        for record in pending:
+            reference = page_reference(content, record.page, parsed)
+            judged = _cached_attempts(parsed.document, record.page, cache, reference)
+            accepted = [attempt for attempt in judged if attempt.reason is None]
+            if not accepted:
+                continue
+            ours = _manifest_entry(accepted[0])
+            theirs = listed.get((record.document_id, record.page))
+            # The guard version may differ: the current guard has just accepted the same answer.
+            if theirs is None or replace(theirs, guard_version=GUARD_VERSION) != ours:
+                wrong.append(f"{record.document_id} p{record.page}")
+    if wrong:
+        raise ManifestError(
+            f"{cache.path.name} does not match the vision manifest on {len(wrong)} page(s): "
+            f"{', '.join(wrong)}. Nothing was called or written. If these answers are the ones you "
+            "want, rerun with --update-manifest."
+        )
+
+
+def updated_manifest(
+    documents: list[ParsedDocument], result: VisionResult, manifest: list[ManifestEntry]
+) -> list[ManifestEntry]:
+    """The documents before vision, its result and the old manifest -> the new manifest.
+
+    A page that used an answer gets that answer's entry. A damaged page without one keeps its old
+    entry, so a run without a key or a cache does not erase the record. A page that is no longer
+    damaged loses its entry.
+    """
+    damaged = {(r.document_id, r.page) for d in documents for r in d.records if r.damage}
+    entries = {(e.document_id, e.page): e for e in manifest if (e.document_id, e.page) in damaged}
+    entries |= {(a.entry.document_id, a.entry.page): _manifest_entry(a) for a in result.used}
+    return list(entries.values())
+
+
+# --- calls -----------------------------------------------------------------------------------
 
 
 def vision_client(ledger: Ledger, run_id: str) -> tuple[BudgetedClient | None, str]:
@@ -628,16 +747,14 @@ def _spend(entries: list[CacheEntry], ledger: Ledger) -> str:
     return f"API calls of the runs that gave these answers, from {source}:\n\n{table}"
 
 
-def _verdicts(attempts: list[Attempt]) -> str:
-    """The attempts -> how the verdicts changed, and a table of each page with several answers."""
+def _verdicts(result: VisionResult) -> str:
+    """The result -> how the verdicts changed, and a table of each page with several answers."""
+    attempts = result.attempts
     pages = Counter((a.entry.document_id, a.entry.page) for a in attempts)
-    used: set[tuple[str, int]] = set()
+    used = {a.entry.key for a in result.used}
     rows = []
     for a in attempts:
         page = (a.entry.document_id, a.entry.page)
-        is_used = a.reason is None and page not in used
-        if is_used:
-            used.add(page)
         if pages[page] == 1 and a.entry.accepted and a.reason is None:
             continue
         rows.append(
@@ -649,7 +766,7 @@ def _verdicts(attempts: list[Attempt]) -> str:
                 f"{a.recall:.3f}",
                 _listed(a.missing) or "none",
                 f"no: {a.reason}" if a.reason else "yes",
-                "yes" if is_used else "no",
+                "yes" if a.entry.key in used else "no",
                 f"{a.entry.cost_usd:.4f}",
             ]
         )
@@ -717,7 +834,7 @@ vision hold a Markdown table.
 
 ### Verdicts, then and now
 
-{_verdicts(result.attempts)}
+{_verdicts(result)}
 
 The table lists the pages with more than one answer or a rejected one. Of a page's accepted answers,
 the first on the list of steps is used.
