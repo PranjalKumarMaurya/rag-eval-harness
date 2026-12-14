@@ -1,6 +1,8 @@
 """Parser bake-off for M2: pdfplumber vs pymupdf4llm on 12 pages of the RBI corpus.
 
-Run with: uv run python experiments/parser_bakeoff.py [--rewrite-doc]
+Run with: uv run --with pdfplumber==0.11.11 python experiments/parser_bakeoff.py [--rewrite-doc]
+pdfplumber lost the bake-off and is no longer a project dependency; --with adds the version the
+committed results came from for this one run.
 
 1. Picks 12 pages from data/raw and saves them to experiments/bakeoff_pages.json. Reruns reuse
    that file; delete it to reselect. pdfplumber's find_tables() and extract_words() decide.

@@ -75,6 +75,24 @@ and checks that the file is a PDF. Without `--refresh`, a changed PDF stops the 
 the manifest and `data/raw/` unchanged. After a refresh, review the diff of `data/manifest.csv` and
 commit it.
 
+## Parsing
+
+Turn the verified PDFs into one cleaned Markdown record per page:
+
+```sh
+uv run python scripts/parse_corpus.py
+```
+
+The parser first checks every PDF against its manifest checksum. A missing or changed file stops
+the command before any parsing, and the error names the document. It then parses each page with
+pymupdf4llm (layout engine, no OCR). It drops lines repeated on most of a document's pages, such
+as the running "Reserve Bank of India (…) Directions" header and the page numbers. A page left
+with under 50 characters is flagged `low_text` and kept. The command writes
+`data/parsed/pages.jsonl`, which Git ignores, and the committed report
+[`docs/results/m2-parse-report.md`](docs/results/m2-parse-report.md), and prints the JSONL's
+SHA-256. A rerun on the same PDFs gives the same bytes. The full corpus takes about 35 minutes
+on a laptop CPU.
+
 ## Checks
 
 ```sh
@@ -88,6 +106,7 @@ CI runs the same checks on every pull request and on every push to `main` (job `
 - `src/rag_eval/`: package code
   - `config.py`: settings from env vars
   - `corpus.py`: corpus locking, manifest validation, and PDF downloads
+  - `parsing.py`: PDF pages to cleaned Markdown records, plus the parse report
   - `llm/`: the only place that calls paid APIs. It holds the price table, ledger, budget guard and client.
 - `scripts/`: command-line entry points
 - `data/`: corpus sources, manifest, and gitignored downloads

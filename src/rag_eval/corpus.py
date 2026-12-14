@@ -350,6 +350,25 @@ def _verify(document: Document, content: bytes, recovery: str) -> None:
         )
 
 
+def read_verified_pdf(document: Document, raw_dir: Path) -> bytes:
+    """Manifest document and raw PDF folder -> the PDF's bytes, checked against the manifest.
+
+    Raises CorpusError naming the document if the file is missing, unreadable or its SHA-256
+    differs from the manifest's.
+    """
+    path = _raw_path(raw_dir, document)
+    try:
+        content = path.read_bytes()
+    except FileNotFoundError as error:
+        raise CorpusError(
+            f"{document.document_id}: {path} is missing. Run scripts/download_corpus.py."
+        ) from error
+    except OSError as error:
+        raise CorpusError(f"{document.document_id}: cannot read {path}: {error}") from error
+    _verify(document, content, f"Inspect {path} and remove it, then run download_corpus.py.")
+    return content
+
+
 def _write_atomic(path: Path, content: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path = None
