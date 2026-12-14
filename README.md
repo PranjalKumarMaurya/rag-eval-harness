@@ -98,10 +98,10 @@ on a laptop CPU.
 In some formulas both the parser and the PDF's own text layer lose symbols or write wrong letters.
 The script finds these pages and repairs them in steps. It first fixes what it can from the PDF's
 text. Pages that are still damaged go to Claude Haiku 5.5 as a page image plus the current
-Markdown. An answer is accepted only if it has no damaged characters and keeps at least 98% of the
-page's words outside formulas. A page whose answer is rejected gets a stricter prompt with a sharper
-image, first on Haiku 5.5 and then on Sonnet 5.5. If that fails too, the page keeps its text and is
-marked `flagged`. The check cannot prove that a formula is right.
+Markdown. An answer is accepted only if it has no damaged characters and keeps every number and at
+least 98% of the words that the page has outside formulas. A page whose answer is rejected gets a
+stricter prompt with a sharper image, first on Haiku 5.5 and then on Sonnet 5.5. If that fails too,
+the page keeps its text and is marked `flagged`. The check cannot prove that a formula is right.
 
 Paid answers are stored in `data/vision_cache.jsonl`, which is committed, so a rerun on the same PDFs
 makes no API call and needs no key. Only new damaged pages need keys:

@@ -1,6 +1,7 @@
 """The vision rung: small PDFs, a fake provider and a temp ledger. No network, no pymupdf4llm."""
 
 import base64
+import dataclasses
 import functools
 import hashlib
 import json
@@ -18,10 +19,12 @@ from rag_eval.vision import (
     LADDER,
     MAX_OUTPUT_TOKENS,
     PROMPTS,
+    Reference,
     VisionCache,
     escalate,
     estimate,
-    reference_words,
+    numbers,
+    reference_text,
     rejection,
     render_repair_section,
     vision_client,
@@ -138,6 +141,10 @@ def test_a_wrapper_around_the_whole_answer_is_removed_but_cached_as_given(
     assert record.text == GOOD
     assert json.loads(cache.path.read_text(encoding="utf-8"))["output"] == answer
 
+    # The same from the cache, where rbi-13159 p155 and p209 have such answers.
+    _, [cached] = run([DAMAGED], VisionCache(cache.path), None, "no key")
+    assert (cached.repair, cached.text) == ("vision", GOOD)
+
 
 # --- the guard -------------------------------------------------------------------------------
 
@@ -165,29 +172,36 @@ def test_a_bad_answer_is_rejected_flagged_and_the_page_keeps_its_text(
     assert reason in why
 
 
-def test_reference_words_leave_out_formulas_header_and_page_number():
-    def line(y: float, *spans: tuple[str, str]) -> dict:
-        return {"bbox": (0, 0, 0, y), "spans": [{"font": f, "text": t} for f, t in spans]}
-
-    blocks = [
-        {"lines": [line(40, ("Arial", "Directions, 2026"))]},
-        {"type": 1},  # an image block has no lines
-        {"lines": [line(100, ("Arial", "where "), ("CambriaMath", "KK"), ("Arial", " is 35"))]},
-        {"lines": [line(800, ("Arial", "47"))]},
-    ]
-    assert reference_words(blocks, {"Directions, #"}) == words("where is 35")
-
-
-def text_block(*lines: list[str]) -> list[dict]:
-    """Lines, each a list of span texts -> the blocks PyMuPDF would give for them."""
+def text_block(*lines: list[str], font: str = "Arial") -> list[dict]:
+    """Lines, each a list of span texts -> the blocks PyMuPDF would give, one line below another."""
     return [
         {
             "lines": [
-                {"bbox": (0, 0, 0, y), "spans": [{"font": "Arial", "text": text} for text in spans]}
+                {"spans": [{"font": font, "text": text, "origin": (0, y)} for text in spans]}
                 for y, spans in enumerate(lines)
             ]
         }
     ]
+
+
+def reference_for(*lines: list[str]) -> Reference:
+    """Lines of span texts -> the reference a page with those lines would have."""
+    text = reference_text(text_block(*lines), set())
+    return Reference(words(text), numbers(text))
+
+
+def test_reference_text_leaves_out_formulas_header_and_page_number():
+    def line(y: float, *spans: tuple[str, str]) -> dict:
+        return {"spans": [{"font": f, "text": t, "origin": (0, y)} for f, t in spans]}
+
+    blocks = [
+        {"lines": [line(40, ("Arial", "Directions, 2026"))]},
+        {"type": 1},  # an image block has no lines
+        # The formula's box reaches below the page number, but its baseline does not.
+        {"lines": [line(790, ("Arial", "where "), ("CambriaMath", "KK"), ("Arial", " is 35"))]},
+        {"lines": [line(800, ("Arial", "47"))]},
+    ]
+    assert reference_text(blocks, {"Directions, #"}).split() == ["where", "is", "35"]
 
 
 def test_digits_and_letters_glued_together_match_the_same_text_with_a_space():
@@ -197,21 +211,81 @@ def test_digits_and_letters_glued_together_match_the_same_text_with_a_space():
 
 
 def test_neighbouring_spans_and_lines_do_not_merge_their_digits():
-    superscript = reference_words(text_block(["(1-1", "2", ")"]), set())
+    superscript = words(reference_text(text_block(["(1-1", "2", ")"]), set()))
     assert superscript == words("(1-1^2)")
     assert "12" not in superscript
-    assert reference_words(text_block(["43"], ["75 crore"]), set()) == words("43 75 crore")
+    assert words(reference_text(text_block(["43"], ["75 crore"]), set())) == words("43 75 crore")
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("0.5 and 10years", ["0.5", "10"]),
+        ("0.03*2*200*.952", ["0.03", "2", "200", "952"]),  # an asterisk that multiplies
+        ("(1-1<sup>2</sup>)", ["1", "1", "2"]),
+        ("(1-1²)", ["1", "1", "2"]),
+        ("**10** per cent", ["10"]),
+        ("16,17", ["16", "17"]),
+    ],
+)
+def test_numbers_are_read_whole_and_never_merged(text, expected):
+    assert sorted(numbers(text).elements()) == sorted(expected)
+
+
+LONG = " ".join([PROSE] * 20)  # 280 words, so one wrong number is far above 98% recall
+
+
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        ("30 per cent, 4 and 4, or 0.5", None),
+        ("30 per cent, 4 and 4, or 0.5, or 7", None),  # formulas may add numbers of their own
+        ("35 per cent, 4 and 4, or 0.5", "numbers missing: 30 ×1"),
+        ("30 per cent, 4 and, or 0.5", "numbers missing: 4 ×1"),  # both 4s must be there
+        ("30 per cent, 4 and 4, or 5.0", "numbers missing: 0.5 ×1"),
+    ],
+)
+def test_every_number_outside_formulas_must_be_in_the_answer(answer, reason):
+    reference = reference_for([LONG], ["30 per cent, 4 and 4, or 0.5"], ["end"])
+    answer = f"{LONG} {answer} end"
+    assert word_recall(answer, reference.words) >= 0.98
+    assert rejection(answer, "end_turn", reference) == reason
+
+
+def test_a_changed_number_sends_the_page_up_the_ladder(cache, make_client, fake_provider):
+    texts = [f"{LONG} 30 per cent \ufffd"]
+    parsed, _ = make_parsed(texts)
+    doc = pymupdf.open()
+    doc.new_page().insert_textbox(pymupdf.Rect(20, 20, 575, 800), f"{LONG} 30 per cent end")
+    content = doc.tobytes()
+    wrong, right = f"{LONG} 35 per cent end $x$", f"{LONG} 30 per cent end $x$"
+    fake_provider.answers = [TextOutput(wrong, "end_turn"), TextOutput(right, "end_turn")]
+    result = escalate([parsed], cache, lambda document: content, make_client())
+    assert [a.reason for a in result.attempts] == ["numbers missing: 30 ×1", None]
+    assert result.documents[0].records[0].text == right
 
 
 def test_a_missing_table_row_still_fails_the_guard():
     rows = [("<= 1 year", "0.5"), ("> 1 year, <= 3 years", "2"), ("> 3 years, <= 5 years", "4")]
     rows += [("> 5 years, <= 10 years", "6"), ("> 10 years", "12"), ("All others", "15")]
-    reference = reference_words(text_block([PROSE], *([a, b] for a, b in rows)), set())
+    reference = reference_for([PROSE], *([a, b] for a, b in rows))
     table = [f"|{a.replace(' year', 'year')}|{b}|" for a, b in rows]  # glued, as the parser does
     assert rejection("\n".join([PROSE, *table]), "end_turn", reference) is None
     for gone in range(len(table)):
         kept = table[:gone] + table[gone + 1 :]
         assert "word recall" in rejection("\n".join([PROSE, *kept]), "end_turn", reference)
+
+
+def test_a_header_copied_into_the_answer_is_cut_before_the_check_and_from_the_page(
+    cache, make_client, fake_provider
+):
+    header = "_Reserve Bank of India (Sample Rules) Directions, 2026_"
+    parsed, content = make_parsed([DAMAGED])
+    cleaning = Cleaning(1, 0, ((header.replace("2026", "#"), 1),))
+    parsed = dataclasses.replace(parsed, cleaning=cleaning)
+    fake_provider.answers = [TextOutput(f"> {header} {GOOD}", "end_turn")]
+    result = escalate([parsed], cache, lambda document: content, make_client())
+    assert result.documents[0].records[0].text == f"> {GOOD}"
 
 
 def test_word_recall_counts_repeats():

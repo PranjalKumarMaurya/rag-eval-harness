@@ -31,6 +31,7 @@ from rag_eval.parsing import (
     has_table,
     markdown_table,
     normalise,
+    strip_glued_headers,
     strip_markup,
     update_record,
 )
@@ -42,9 +43,10 @@ EFFORT = "medium"
 MAX_OUTPUT_TOKENS = 16_000  # thinking plus the page; the budget guard assumes all of it is used
 MAX_IMAGE_TOKENS = 4_784  # the API shrinks a larger image to this; A4 passes it at 200 dpi
 MIN_RECALL = 0.98
-# Change it whenever words(), reference_words() or rejection() changes. Version 1 counted "10years"
-# as one word and glued neighbouring PDF spans together, so it rejected right answers.
-GUARD_VERSION = "m2-guard-v2"
+# Change it whenever the check changes. Version 1 counted "10years" as one word and glued
+# neighbouring PDF spans together, so it rejected right answers. Version 2 fixed that. Version 3
+# also requires every number.
+GUARD_VERSION = "m2-guard-v3"
 MAX_ERRORS_IN_A_ROW = 3  # then stop calling: the key, the credit or the service is the problem
 
 SYSTEM = """\
@@ -99,6 +101,11 @@ LADDER = (
 )
 
 _WORD = re.compile(r"\d+|[^\W\d_]+")  # a run of digits or a run of letters, never both
+_NUMBER = re.compile(r"\d+(?:\.\d+)?")  # "0.5" is one number; "1,000" is 1 and 000 on both sides
+# What must not vanish between two digits: "3*2" is not 32, "1<sup>2</sup>" and "1²" are not 12.
+_DIGIT_GAP = re.compile(
+    r"(?<=\d)(?:[*_~]|</?\w+>)+(?=[\d.])|(?<=\d)(?=[\u00b2\u00b3\u00b9\u2070-\u209f])"
+)
 # What a model may put around the whole answer: a code fence, or the tags the page was sent in.
 _WRAPPER = re.compile(r"\A(?:```\w*|<page_markdown>)\n(.*)\n(?:```|</page_markdown>)\Z", re.DOTALL)
 _BARE_NUMBER = re.compile(r"\d{1,4}")
@@ -154,12 +161,31 @@ def estimate_input_tokens(content: bytes, page: int, markdown: str, prompt_versi
 # --- the guard -------------------------------------------------------------------------------
 
 
+def _comparable(text: str) -> str:
+    """Text -> what words and numbers are read from: no markup, NFKC, casefolded."""
+    return unicodedata.normalize("NFKC", strip_markup(_DIGIT_GAP.sub(" ", text))).casefold()
+
+
 def words(text: str) -> Counter[str]:
-    """Text -> how often each word occurs (NFKC, casefolded).
+    """Text -> how often each word occurs.
 
     Digits and letters never share a word, so "10years" and "10 years" count the same.
     """
-    return Counter(_WORD.findall(unicodedata.normalize("NFKC", strip_markup(text)).casefold()))
+    return Counter(_WORD.findall(_comparable(text)))
+
+
+def numbers(text: str) -> Counter[str]:
+    """Text -> how often each number occurs, a decimal as one number."""
+    return Counter(_NUMBER.findall(_comparable(text)))
+
+
+@dataclass(frozen=True)
+class Reference:
+    """What an answer to one page must keep, and the headers it must not bring back."""
+
+    words: Counter[str]
+    numbers: Counter[str]
+    headers: tuple[str, ...] = ()
 
 
 def page_blocks(content: bytes, page: int) -> list[dict]:
@@ -168,26 +194,35 @@ def page_blocks(content: bytes, page: int) -> list[dict]:
         return doc[page - 1].get_text("dict")["blocks"]
 
 
-def reference_words(blocks: list[dict], repeated: set[str]) -> Counter[str]:
-    """A page's text blocks and its document's boilerplate -> the words an answer must keep.
+def reference_text(blocks: list[dict], repeated: set[str]) -> str:
+    """A page's text blocks and its document's boilerplate -> the plain text an answer must keep.
 
     Formula tokens are excluded by font: a span whose font name contains "Math" (Cambria Math in
     this corpus) is left out, because the text layer has its letters wrong. Lines that cleaning
-    removed are left out too: the repeated header, and the page number (the lowest line of the
-    page, if it is a bare number). Spans and lines are joined with spaces: "1-1" followed by a
-    superscript "2" is not the number 12.
+    removed are left out too: the repeated header, and the page number (the line with the lowest
+    baseline, if it is a bare number; a tall formula's box can reach below it). Spans and lines are
+    joined with spaces: "1-1" followed by a superscript "2" is not the number 12.
     """
     lines = []
     for line in (line for block in blocks for line in block.get("lines", [])):
         everything = "".join(span["text"] for span in line["spans"]).strip()
         prose = " ".join(span["text"] for span in line["spans"] if "Math" not in span["font"])
         if everything and normalise(everything) not in repeated:
-            lines.append((line["bbox"][3], everything, prose))
+            baseline = max(span["origin"][1] for span in line["spans"])
+            lines.append((baseline, everything, prose))
     if lines:
         lowest = max(lines)
         if _BARE_NUMBER.fullmatch(lowest[1]):
             lines.remove(lowest)
-    return words("\n".join(prose for _, _, prose in lines))
+    return "\n".join(prose for _, _, prose in lines)
+
+
+def page_reference(content: bytes, page: int, parsed: ParsedDocument) -> Reference:
+    """PDF bytes, a 1-based page number and its parsed document -> what an answer must keep."""
+    headers = tuple(pattern for pattern, _ in parsed.cleaning.patterns)
+    repeated = {normalise(strip_markup(header)) for header in headers}
+    text = reference_text(page_blocks(content, page), repeated)
+    return Reference(words(text), numbers(text), headers)
 
 
 def word_recall(text: str, reference: Counter[str]) -> float:
@@ -196,8 +231,17 @@ def word_recall(text: str, reference: Counter[str]) -> float:
     return (words(text) & reference).total() / total if total else 1.0
 
 
-def rejection(output: str, stop_reason: str, reference: Counter[str]) -> str | None:
-    """A model's answer -> why it cannot be used, or None if it passes the guard."""
+def _listed(counts: Counter[str]) -> str:
+    """Counts -> "years ×6, 10 ×3", most first."""
+    return ", ".join(f"{token} ×{count}" for token, count in counts.most_common())
+
+
+def rejection(output: str, stop_reason: str, reference: Reference) -> str | None:
+    """A model's answer -> why it cannot be used, or None if it passes the guard.
+
+    Words may differ a little (MIN_RECALL), because a parser joins and splits them. Numbers may not:
+    each one outside the formulas must be in the answer at least as often as on the page.
+    """
     if stop_reason != "end_turn":
         return f"the model stopped early ({stop_reason})"
     if not output.strip():
@@ -206,9 +250,12 @@ def rejection(output: str, stop_reason: str, reference: Counter[str]) -> str | N
         return "the answer has U+FFFD"
     if damage(output):
         return "the answer still has damaged text"
-    recall = word_recall(output, reference)
+    recall = word_recall(output, reference.words)
     if recall < MIN_RECALL:
         return f"word recall {recall:.3f} is below {MIN_RECALL}"
+    lost = reference.numbers - numbers(output)
+    if lost:
+        return f"numbers missing: {_listed(lost)}"
     return None
 
 
@@ -294,6 +341,7 @@ class Attempt:
     """One answer, cached or new, and the guard's verdict on it."""
 
     entry: CacheEntry
+    text: str  # the answer as the page would use it
     recall: float
     missing: Counter[str]  # reference words that the answer lacks
     reason: str | None  # why it was rejected, None if it was accepted
@@ -310,23 +358,24 @@ class VisionResult:
     cache_hits: int
 
 
-def _boilerplate(parsed: ParsedDocument) -> set[str]:
-    """A document -> its repeated lines that cleaning removed, as reference_words compares them."""
-    return {normalise(strip_markup(line)) for line, _ in parsed.cleaning.patterns}
+def _judge(entry: CacheEntry, reference: Reference) -> Attempt:
+    """An answer and what it must keep -> the current guard's verdict and its evidence.
 
-
-def _judge(entry: CacheEntry, reference: Counter[str]) -> Attempt:
-    """An answer and the words it must keep -> the current guard's verdict and its evidence."""
+    A header that the answer copied from its input is cut first, so it can neither reach the page
+    nor stand in for a missing word or number.
+    """
+    text, _ = strip_glued_headers(entry.text, reference.headers)
     return Attempt(
         entry,
-        word_recall(entry.text, reference),
-        reference - words(entry.text),
-        rejection(entry.text, entry.stop_reason, reference),
+        text,
+        word_recall(text, reference.words),
+        reference.words - words(text),
+        rejection(text, entry.stop_reason, reference),
     )
 
 
 def _cached_attempts(
-    document: Document, page: int, cache: VisionCache, reference: Counter[str]
+    document: Document, page: int, cache: VisionCache, reference: Reference
 ) -> list[Attempt]:
     """A page -> every cached answer to it, in LADDER order, judged by the current guard."""
     entries = [cache.get(document.sha256, page, model, version) for model, version in LADDER]
@@ -354,7 +403,7 @@ def estimate(documents: list[ParsedDocument], cache: VisionCache, load_pdf: Load
         damaged += len(pending)
         content = load_pdf(parsed.document) if pending else b""
         for record in pending:
-            reference = reference_words(page_blocks(content, record.page), _boilerplate(parsed))
+            reference = page_reference(content, record.page, parsed)
             cached = _cached_attempts(parsed.document, record.page, cache, reference)
             steps = [
                 (model, estimate_input_tokens(content, record.page, record.text, version))
@@ -409,7 +458,7 @@ class _Reader:
         document: Document,
         record: PageRecord,
         content: bytes,
-        reference: Counter[str],
+        reference: Reference,
         model: str,
         prompt_version: str,
     ) -> CacheEntry | str:
@@ -490,7 +539,7 @@ def escalate(
         records = []
         for record in parsed.records:
             if record.damage:
-                reference = reference_words(page_blocks(content, record.page), _boilerplate(parsed))
+                reference = page_reference(content, record.page, parsed)
                 tried = _cached_attempts(parsed.document, record.page, cache, reference)
                 cache_hits += len(tried)
                 no_answer = []
@@ -507,7 +556,7 @@ def escalate(
                 attempts.extend(tried)
                 accepted = [attempt for attempt in tried if attempt.reason is None]
                 if accepted:
-                    record = update_record(record, accepted[0].entry.text, "vision")
+                    record = update_record(record, accepted[0].text, "vision")
                 else:
                     rejected = [
                         f"{a.entry.model} {a.entry.prompt_version}: {a.reason}" for a in tried
@@ -571,7 +620,7 @@ def _verdicts(attempts: list[Attempt]) -> str:
                 a.entry.prompt_version,
                 f"{a.entry.guard_version}: {a.entry.reason or 'accepted'}",
                 f"{a.recall:.3f}",
-                ", ".join(f"{word} ×{count}" for word, count in a.missing.most_common()) or "none",
+                _listed(a.missing) or "none",
                 f"no: {a.reason}" if a.reason else "yes",
                 "yes" if is_used else "no",
                 f"{a.entry.cost_usd:.4f}",
@@ -632,9 +681,9 @@ vision hold a Markdown table.
 - **page**: the whole page becomes plain text, only if it has no Markdown table and its plain text
   is sound.
 - **vision**: a model reread the page image. Its answer is accepted only if it has no damage and
-  keeps at least {MIN_RECALL:.0%} of the words in the PDF's plain text. Words set in a math font are
-  left out of that check, so **it does not prove that a formula is right**. The steps, each tried
-  only if the guard rejected the answer before it: {steps}.
+  keeps at least {MIN_RECALL:.0%} of the words and every number in the PDF's plain text. Text set in
+  a math font is left out of that check, so **it does not prove that a formula is right**. The
+  steps, each tried only if the guard rejected the answer before it: {steps}.
 - **flagged**: still damaged; the text from the rung before is kept.
 
 {_spend([attempt.entry for attempt in result.attempts], ledger)}
@@ -649,7 +698,8 @@ the first on the list of steps is used.
 **Finding.** Escalation showed identical failures across models, so the check was wrong. Guard v1
 took `10years` as one word, and it glued a superscript to the number before it (1-1² became `1-12`).
 Guard v2 splits digits from letters and joins the PDF's text spans with spaces. The limit of
-{MIN_RECALL:.0%} did not change.
+{MIN_RECALL:.0%} did not change. Guard v3 adds a second check: every number outside the formulas
+must be in the answer at least as often as on the page.
 
 ### Flagged pages
 

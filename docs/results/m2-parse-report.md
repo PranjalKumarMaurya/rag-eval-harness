@@ -5,13 +5,13 @@
 URL. Parser: pymupdf4llm 2.2 on PyMuPDF 2.2, layout engine,
 OCR off. Each PDF is checked against its manifest SHA-256 before parsing.
 
-pages.jsonl SHA-256: `98f18685378ff108da141c9c8d6f0e2a8edcb6a6348934c555d296717b24d940`
+pages.jsonl SHA-256: `a1dbfc5c4082168f72f30f1fee1b5c72dfad6bba6c2100054e205fce9b1a5def`
 
 ## Corpus totals
 
 | documents | pages | chars | approx. tokens (chars / 4) | low_text pages | repeated lines removed | page numbers removed |
 | --- | --- | --- | --- | --- | --- | --- |
-| 37 | 2641 | 4,811,817 | 1,202,954 | 1 | 164 | 2576 |
+| 37 | 2641 | 4,811,700 | 1,202,925 | 1 | 164 | 2576 |
 
 ## Per document
 
@@ -50,7 +50,7 @@ pages.jsonl SHA-256: `98f18685378ff108da141c9c8d6f0e2a8edcb6a6348934c555d296717b
 | rbi-13167 | 14 | 28,333 | 0 | 0 | 0 |
 | rbi-13168 | 37 | 65,158 | 0 | 0 | 36 |
 | rbi-13319 | 12 | 17,650 | 0 | 0 | 12 |
-| rbi-13399 | 85 | 162,902 | 0 | 84 | 84 |
+| rbi-13399 | 85 | 162,785 | 0 | 84 | 84 |
 | rbi-13400 | 81 | 146,882 | 1 | 80 | 80 |
 | rbi-13705 | 49 | 95,597 | 0 | 0 | 48 |
 | rbi-13729 | 29 | 45,893 | 0 | 0 | 26 |
@@ -60,6 +60,9 @@ pages.jsonl SHA-256: `98f18685378ff108da141c9c8d6f0e2a8edcb6a6348934c555d296717b
 - A line is removed from a document when, after collapsing whitespace and replacing each run of
   digits with `#`, it appears on more than half of that document's pages (and on at least 2).
   Blank lines, Markdown table rows and bare numbers are never removed this way.
+- If the parser glued such a line to the start of a body line, only that part is cut. This needs at
+  least 30 characters, all in bold or italics, so that a sentence that starts
+  with the title is safe.
 - A lone page number (1-4 digits, markup and a list dash aside) at the end of a page is removed. A
   bare number anywhere else stays: it may be body text.
 - A page with fewer than 50 characters after cleaning is flagged `low_text` and kept.
@@ -92,9 +95,9 @@ letter is doubled; a Hindi word with a foreign letter inside.
 - **page**: the whole page becomes plain text, only if it has no Markdown table and its plain text
   is sound.
 - **vision**: a model reread the page image. Its answer is accepted only if it has no damage and
-  keeps at least 98% of the words in the PDF's plain text. Words set in a math font are
-  left out of that check, so **it does not prove that a formula is right**. The steps, each tried
-  only if the guard rejected the answer before it: claude-haiku-5-5 with m2-formula-v1 (150 dpi); claude-haiku-5-5 with m2-formula-v2 (200 dpi); claude-sonnet-5-5 with m2-formula-v2 (200 dpi).
+  keeps at least 98% of the words and every number in the PDF's plain text. Text set in
+  a math font is left out of that check, so **it does not prove that a formula is right**. The
+  steps, each tried only if the guard rejected the answer before it: claude-haiku-5-5 with m2-formula-v1 (150 dpi); claude-haiku-5-5 with m2-formula-v2 (200 dpi); claude-sonnet-5-5 with m2-formula-v2 (200 dpi).
 - **flagged**: still damaged; the text from the rung before is kept.
 
 API calls of the runs that gave these answers, from the spend ledger:
@@ -105,7 +108,7 @@ API calls of the runs that gave these answers, from the spend ledger:
 
 ### Verdicts, then and now
 
-41 answers to 37 pages. Accepted when answered: 35. Accepted by the current guard, m2-guard-v2: 41.
+41 answers to 37 pages. Accepted when answered: 35. Accepted by the current guard, m2-guard-v3: 41.
 
 | page | model | prompt | verdict when answered | recall now | missing words now | accepted now | used | cost (USD) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -122,7 +125,8 @@ the first on the list of steps is used.
 **Finding.** Escalation showed identical failures across models, so the check was wrong. Guard v1
 took `10years` as one word, and it glued a superscript to the number before it (1-1² became `1-12`).
 Guard v2 splits digits from letters and joins the PDF's text spans with spaces. The limit of
-98% did not change.
+98% did not change. Guard v3 adds a second check: every number outside the formulas
+must be in the answer at least as often as on the page.
 
 ### Flagged pages
 
@@ -142,5 +146,5 @@ that text, would leave the rest of the page untouched.
 
 Each distinct normalised line removed, with how many lines it removed in that document.
 
-- rbi-13399: `_Reserve Bank of India (Commercial Banks - Capital Charge for Credit Risk – Standardised Approach) Directions, #_` ×84
+- rbi-13399: `_Reserve Bank of India (Commercial Banks - Capital Charge for Credit Risk – Standardised Approach) Directions, #_` ×84; also cut from the start of 1 body line(s)
 - rbi-13400: `_Reserve Bank of India (Commercial Banks-Asset Classification, Provisioning and Income Recognition) Directions, #_` ×80

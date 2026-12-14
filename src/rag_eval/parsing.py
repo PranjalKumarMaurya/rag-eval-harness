@@ -27,6 +27,8 @@ _BLANK_RUN = re.compile(r"\n(?:[ \t]*\n){2,}")  # three or more line breaks, spa
 # How far up the repair ladder a page went. "flagged": still damaged, nothing better was accepted.
 Repair = Literal["none", "lines", "page", "vision", "flagged"]
 
+GLUED_HEADER_MIN_CHARS = 30  # a shorter repeated line is too likely to start a real sentence
+
 MATCH_RATIO = 0.95  # a raw line must be at least this similar to the damaged line it replaces
 MATCH_MIN_CHARS = 20  # shorter lines are too easy to match by accident
 MATCH_MAX_LINES = 12  # one Markdown paragraph may span this many lines of the PDF
@@ -74,12 +76,14 @@ class Cleaning:
     """What clean_document removed from one document.
 
     `patterns` pairs each normalised line removed as repeated with how many lines it removed,
-    most first, so a reader can check that only boilerplate went.
+    most first, so a reader can check that only boilerplate went. `glued_headers` counts the same
+    lines removed from the start of a body line.
     """
 
     repeated_lines: int
     page_numbers: int
     patterns: tuple[tuple[str, int], ...]
+    glued_headers: int = 0
 
 
 @dataclass(frozen=True)
@@ -192,8 +196,8 @@ def clean_document(pages: list[str]) -> tuple[list[str], Cleaning]:
     A line is boilerplate when its normalised form appears on more than half of the document's
     pages, and on at least two. Blank lines, table rows and bare numbers are never boilerplate:
     blank lines separate paragraphs, a table's |---| row recurs on every page with a table, and a
-    bare number may be body text. Every occurrence of a boilerplate line is removed. Then a lone
-    page number ending a page goes.
+    bare number may be body text. Every occurrence of a boilerplate line is removed, also when the
+    parser glued it to the start of a body line. Then a lone page number ending a page goes.
     """
     presence = Counter[str]()
     for text in pages:
@@ -201,7 +205,28 @@ def clean_document(pages: list[str]) -> tuple[list[str], Cleaning]:
     boilerplate = {key for key, count in presence.items() if count >= 2 and count * 2 > len(pages)}
     cleaned, removed, page_numbers = _remove_lines(pages, boilerplate)
     patterns = tuple(sorted(removed.items(), key=lambda item: (-item[1], item[0])))
-    return cleaned, Cleaning(sum(removed.values()), page_numbers, patterns)
+    unglued = [strip_glued_headers(text, boilerplate) for text in cleaned]
+    glued = sum(count for _, count in unglued)
+    cleaning = Cleaning(sum(removed.values()), page_numbers, patterns, glued)
+    return [text for text, _ in unglued], cleaning
+
+
+def strip_glued_headers(text: str, boilerplate: Iterable[str]) -> tuple[str, int]:
+    """Markdown and normalised boilerplate -> the text without headers glued to a line, and a count.
+
+    Only the header goes: "> _Header, 2026_ where x is" becomes "> where x is". The header must be
+    set in emphasis and match with its marks. Without them a sentence that begins with the
+    document's title looks the same, so a plain header is left in place.
+    """
+    removed = 0
+    for key in boilerplate:
+        if len(key) < GLUED_HEADER_MIN_CHARS or key[0] not in "_*" or key[-1] not in "_*":
+            continue
+        header = re.escape(key).replace(r"\ ", r"\s+").replace(r"\#", r"\d+")
+        glued = re.compile(rf"^({_LINE_PREFIX.pattern}){header}[ \t]+(?=\S)", re.MULTILINE)
+        text, count = glued.subn(r"\1", text)
+        removed += count
+    return text, removed
 
 
 def clean_plain(pages: list[str], cleaning: Cleaning) -> list[str]:
@@ -472,6 +497,11 @@ def render_report(stats: list[DocumentStats], sha256: str, repair_section: str =
     patterns = [
         f"- {document.document_id}: "
         + "; ".join(f"{_code(pattern)} ×{count}" for pattern, count in document.cleaning.patterns)
+        + (
+            f"; also cut from the start of {document.cleaning.glued_headers} body line(s)"
+            if document.cleaning.glued_headers
+            else ""
+        )
         for document in stats
         if document.cleaning.patterns
     ] or ["- none"]
@@ -498,6 +528,9 @@ pages.jsonl SHA-256: `{sha256}`
 - A line is removed from a document when, after collapsing whitespace and replacing each run of
   digits with `#`, it appears on more than half of that document's pages (and on at least 2).
   Blank lines, Markdown table rows and bare numbers are never removed this way.
+- If the parser glued such a line to the start of a body line, only that part is cut. This needs at
+  least {GLUED_HEADER_MIN_CHARS} characters, all in bold or italics, so that a sentence that starts
+  with the title is safe.
 - A lone page number (1-4 digits, markup and a list dash aside) at the end of a page is removed. A
   bare number anywhere else stays: it may be body text.
 - A page with fewer than {LOW_TEXT_CHARS} characters after cleaning is flagged `low_text` and kept.

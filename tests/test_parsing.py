@@ -221,6 +221,39 @@ def test_a_bare_number_in_the_body_is_kept_when_every_page_has_a_page_number():
     assert (cleaning.page_numbers, cleaning.repeated_lines) == (3, 0)
 
 
+def test_running_header_glued_to_a_body_line_is_cut_and_the_rest_of_the_line_stays():
+    # As on rbi-13399 p72, where the parser ran the header into the first line of the page.
+    pages = [
+        f"_{HEADER}_\n\nalpha",
+        f"_{HEADER}_\n\nbeta",
+        f"> _{HEADER}_ where $a_i$ is the weight",
+    ]
+    cleaned, cleaning = clean_document(pages)
+    assert cleaned == ["alpha", "beta", "> where $a_i$ is the weight"]
+    assert (cleaning.repeated_lines, cleaning.glued_headers) == (2, 1)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"{HEADER} shall apply to every bank.",  # a sentence that begins with the title
+        f"As set out in _{HEADER}_ a bank shall report.",  # a citation inside a sentence
+    ],
+)
+def test_the_title_inside_body_text_is_not_cut(line):
+    pages = [f"_{HEADER}_\n\nalpha", f"_{HEADER}_\n\nbeta", line]
+    cleaned, cleaning = clean_document(pages)
+    assert cleaned[2] == line
+    assert cleaning.glued_headers == 0
+
+
+def test_a_plain_header_or_a_short_one_is_never_cut_from_a_body_line():
+    plain = [f"{HEADER}\n\nalpha", f"{HEADER}\n\nbeta", f"{HEADER} shall apply."]
+    assert clean_document(plain)[0][2] == plain[2]
+    short = ["_Note_\n\nalpha", "_Note_\n\nbeta", "_Note_ that banks report."]
+    assert clean_document(short)[0][2] == short[2]
+
+
 def test_plain_text_loses_the_markdown_header_but_keeps_its_own_repeated_lines():
     markdown = [f"_{HEADER}_\n\n(i) alpha", f"_{HEADER}_\n\n(i) beta"]
     _, cleaning = clean_document(markdown)
