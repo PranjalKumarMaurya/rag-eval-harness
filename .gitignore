@@ -8,6 +8,8 @@ data/raw/
 data/parsed/
 data/index/
 runs/
+# Committed on purpose: paid vision answers, so a rerun costs $0 and gives the same pages.
+!data/vision_cache.jsonl
 
 # --- python ---
 __pycache__/

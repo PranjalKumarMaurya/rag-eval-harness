@@ -1,51 +1,88 @@
-"""Parse the verified RBI PDFs into data/parsed/pages.jsonl and write the parse report."""
+"""Parse the verified RBI PDFs, repair damaged pages, and write pages.jsonl and the parse report."""
 
+import argparse
 import sys
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
-from rag_eval.corpus import CorpusError, load_manifest
+from rag_eval.corpus import CorpusError, Document, load_manifest, read_verified_pdf
+from rag_eval.llm import Ledger
 from rag_eval.parsing import (
-    DocumentStats,
-    PageRecord,
+    ParsedDocument,
     ParsingError,
     corpus_totals,
     parse_corpus,
     render_report,
     write_pages,
 )
+from rag_eval.vision import (
+    MODEL,
+    VisionCache,
+    escalate,
+    estimate,
+    render_repair_section,
+    vision_client,
+)
 
 
 def main() -> int:
-    """Parse the repo's corpus, print progress and totals, and return the exit code."""
-    root = Path(__file__).resolve().parents[1]
-    data_dir = root / "data"
-    pages_path = data_dir / "parsed" / "pages.jsonl"
-    report_path = root / "docs" / "results" / "m2-parse-report.md"
+    """Parse and repair the repo's corpus, print progress and totals, and return the exit code."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--no-vision",
+        action="store_true",
+        help="make no API call; damaged pages without a cached answer are flagged",
+    )
+    args = parser.parse_args()
 
-    records: list[PageRecord] = []
-    stats: list[DocumentStats] = []
+    root = Path(__file__).resolve().parents[1]
+    raw_dir = root / "data" / "raw"
+    pages_path = root / "data" / "parsed" / "pages.jsonl"
+    report_path = root / "docs" / "results" / "m2-parse-report.md"
+    ledger = Ledger(root / "runs")
+    cache = VisionCache(root / "data" / "vision_cache.jsonl")
+
+    def load_pdf(document: Document) -> bytes:
+        return read_verified_pdf(document, raw_dir)
+
+    parsed: list[ParsedDocument] = []
     try:
-        documents = load_manifest(data_dir / "manifest.csv")
+        documents = load_manifest(root / "data" / "manifest.csv")
         started = time.perf_counter()
-        for parsed in parse_corpus(documents, data_dir / "raw"):
-            done = parsed.stats
-            records.extend(parsed.records)
-            stats.append(done)
+        for document in parse_corpus(documents, raw_dir):
+            parsed.append(document)
+            done = document.stats
             print(
                 f"{done.document_id}: {done.pages} pages, {done.chars:,} chars, "
                 f"{len(done.low_text_pages)} low_text, removed {done.cleaning.repeated_lines} "
-                f"repeated + {done.cleaning.page_numbers} page-number lines "
-                f"[{time.perf_counter() - started:.0f}s]",
+                f"repeated + {done.cleaning.page_numbers} page-number lines, "
+                f"{len(document.damaged_pages)} damaged [{time.perf_counter() - started:.0f}s]",
                 flush=True,
             )
+
+        cost = estimate(parsed, cache, load_pdf)
+        print(
+            f"Vision estimate: {cost.damaged_pages} damaged pages, {cost.calls} calls to {MODEL}: "
+            f"~{cost.input_tokens:,} input + ~{cost.output_tokens:,} output tokens, "
+            f"~${cost.expected_usd:.2f}, at most ${cost.worst_case_usd:.2f}",
+            flush=True,
+        )
+        client, unavailable = None, "vision is off (--no-vision)"
+        if cost.calls and not args.no_vision:
+            run_id = f"m2-vision-{datetime.now(UTC).date().isoformat()}"
+            client, unavailable = vision_client(ledger, run_id)
+        result = escalate(parsed, cache, load_pdf, client, unavailable)
     except (CorpusError, ParsingError) as error:
         print(error, file=sys.stderr)
         return 1
 
+    stats = [document.stats for document in result.documents]
+    records = [record for document in result.documents for record in document.records]
     sha256 = write_pages(records, pages_path)
+    report = render_report(stats, sha256, render_repair_section(parsed, result, ledger))
     report_path.parent.mkdir(parents=True, exist_ok=True)
-    report_path.write_text(render_report(stats, sha256), encoding="utf-8")
+    report_path.write_text(report, encoding="utf-8")
 
     totals = corpus_totals(stats)
     print(
@@ -53,6 +90,12 @@ def main() -> int:
         f"(~{totals.approx_tokens:,} tokens), {totals.low_text_pages} low_text pages, "
         f"removed {totals.repeated_lines} repeated + {totals.page_numbers} page-number lines"
     )
+    print(
+        f"Vision: {result.api_calls} API calls, {result.cache_hits} cache hits, "
+        f"{len(result.flagged)} pages flagged"
+    )
+    for document_id, page, reason in result.flagged:
+        print(f"  flagged {document_id} p{page}: {reason}")
     print(f"Wrote {pages_path.relative_to(root)} (sha256 {sha256})")
     print(f"Wrote {report_path.relative_to(root)}")
     return 0

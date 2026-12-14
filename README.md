@@ -93,6 +93,23 @@ with under 50 characters is flagged `low_text` and kept. The command writes
 SHA-256. A rerun on the same PDFs gives the same bytes. The full corpus takes about 35 minutes
 on a laptop CPU.
 
+### Formula repair
+
+In some formulas both the parser and the PDF's own text layer lose symbols or write wrong letters.
+The script finds these pages and repairs them in steps. It first fixes what it can from the PDF's
+text. Pages that are still damaged go to Claude Haiku 5.5 as a page image plus the current
+Markdown. An answer is accepted only if it has no damaged characters and keeps at
+least 98% of the page's words outside formulas. Otherwise the page keeps its text and is marked
+`flagged`. This check cannot prove that a formula is right.
+
+Paid answers are stored in `data/vision_cache.jsonl`, which is committed, so a rerun on the same PDFs
+makes no API call and needs no key. Only new damaged pages need keys:
+
+```sh
+uv run --env-file .env python scripts/parse_corpus.py   # prints the cost estimate before any call
+uv run python scripts/parse_corpus.py --no-vision       # makes no API call
+```
+
 ## Checks
 
 ```sh
@@ -106,7 +123,8 @@ CI runs the same checks on every pull request and on every push to `main` (job `
 - `src/rag_eval/`: package code
   - `config.py`: settings from env vars
   - `corpus.py`: corpus locking, manifest validation, and PDF downloads
-  - `parsing.py`: PDF pages to cleaned Markdown records, plus the parse report
+  - `parsing.py`: PDF pages to cleaned and repaired Markdown records, plus the parse report
+  - `vision.py`: rereads pages with damaged formulas with a vision model, with a guard and a cache
   - `llm/`: the only place that calls paid APIs. It holds the price table, ledger, budget guard and client.
 - `scripts/`: command-line entry points
 - `data/`: corpus sources, manifest, and gitignored downloads

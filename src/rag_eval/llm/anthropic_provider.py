@@ -1,0 +1,37 @@
+"""The Anthropic adapter for BudgetedClient: one Messages API request -> text and token counts."""
+
+import anthropic
+from pydantic import SecretStr
+
+from rag_eval.llm.client import ProviderError, ProviderFn, ProviderResult, TextOutput
+
+
+def anthropic_provider(api_key: SecretStr, client: anthropic.Anthropic | None = None) -> ProviderFn:
+    """API key -> a provider function whose request is the keyword arguments of messages.create.
+
+    A refused or cut-off answer is returned with its stop_reason, not raised: its tokens are billed,
+    so they must reach the ledger. An SDK error becomes a ProviderError that holds only the error's
+    type and HTTP status, never the request. The SDK's own defaults stay: 2 retries, and a 10-minute
+    timeout, because giving up sooner could drop an answer that is already billed.
+    """
+    sdk = client or anthropic.Anthropic(api_key=api_key.get_secret_value())
+
+    def call(model: str, request: object) -> ProviderResult:
+        """(model, messages.create arguments) -> the answer's text, stop reason and tokens."""
+        if not isinstance(request, dict):
+            raise TypeError(f"expected a dict of messages.create arguments, got {type(request)}")
+        try:
+            message = sdk.messages.create(model=model, **request)
+        except anthropic.APIStatusError as error:
+            raise ProviderError(f"{type(error).__name__} (HTTP {error.status_code})") from error
+        except anthropic.APIError as error:
+            raise ProviderError(type(error).__name__) from error
+        # Thinking blocks may come first, so pick the text by type, not by position.
+        text = "".join(block.text for block in message.content if block.type == "text")
+        return ProviderResult(
+            output=TextOutput(text, str(message.stop_reason)),
+            input_tokens=message.usage.input_tokens,
+            output_tokens=message.usage.output_tokens,
+        )
+
+    return call

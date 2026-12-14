@@ -14,6 +14,7 @@ from rag_eval.parsing import (
     PageRecord,
     ParsedDocument,
     clean_document,
+    clean_plain,
     damage,
     normalise,
     parse_corpus,
@@ -218,6 +219,13 @@ def test_a_bare_number_in_the_body_is_kept_when_every_page_has_a_page_number():
     cleaned, cleaning = clean_document(pages)
     assert cleaned == ["alpha text", "11\n\nNon-sensitive", "gamma text"]
     assert (cleaning.page_numbers, cleaning.repeated_lines) == (3, 0)
+
+
+def test_plain_text_loses_the_markdown_header_but_keeps_its_own_repeated_lines():
+    markdown = [f"_{HEADER}_\n\n(i) alpha", f"_{HEADER}_\n\n(i) beta"]
+    _, cleaning = clean_document(markdown)
+    plain = [f"{HEADER}\n(i)\nalpha\n1", f"{HEADER}\n(i)\nbeta\n2"]
+    assert clean_plain(plain, cleaning) == ["(i)\nalpha", "(i)\nbeta"]
 
 
 def test_a_line_must_appear_on_two_pages_to_count_as_repeated():

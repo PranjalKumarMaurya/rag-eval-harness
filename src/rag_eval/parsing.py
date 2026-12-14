@@ -199,7 +199,23 @@ def clean_document(pages: list[str]) -> tuple[list[str], Cleaning]:
     for text in pages:
         presence.update({normalise(line) for line in text.splitlines() if _is_candidate(line)})
     boilerplate = {key for key, count in presence.items() if count >= 2 and count * 2 > len(pages)}
+    cleaned, removed, page_numbers = _remove_lines(pages, boilerplate)
+    patterns = tuple(sorted(removed.items(), key=lambda item: (-item[1], item[0])))
+    return cleaned, Cleaning(sum(removed.values()), page_numbers, patterns)
 
+
+def clean_plain(pages: list[str], cleaning: Cleaning) -> list[str]:
+    """One document's plain text pages and its Markdown's cleaning -> the same lines removed.
+
+    Plain text never decides what is boilerplate: there a list marker such as "(i)" often stands on
+    its own line, and would count as repeated.
+    """
+    boilerplate = {normalise(strip_markup(pattern)) for pattern, _ in cleaning.patterns}
+    return _remove_lines(pages, boilerplate)[0]
+
+
+def _remove_lines(pages: list[str], boilerplate: set[str]) -> tuple[list[str], Counter[str], int]:
+    """Pages and normalised boilerplate -> cleaned pages, lines removed, page numbers removed."""
     removed = Counter[str]()
     page_numbers = 0
     cleaned: list[str] = []
@@ -214,9 +230,7 @@ def clean_document(pages: list[str]) -> tuple[list[str], Cleaning]:
         if _drop_trailing_page_number(kept):
             page_numbers += 1
         cleaned.append(_BLANK_RUN.sub("\n\n", "\n".join(kept)).strip())
-
-    patterns = tuple(sorted(removed.items(), key=lambda item: (-item[1], item[0])))
-    return cleaned, Cleaning(sum(removed.values()), page_numbers, patterns)
+    return cleaned, removed, page_numbers
 
 
 # --- damage and deterministic repair ---------------------------------------------------------
@@ -330,7 +344,7 @@ def update_record(record: PageRecord, text: str, repair: Repair) -> PageRecord:
 def parse_document(document: Document, content: bytes) -> ParsedDocument:
     """A manifest document and its verified PDF bytes -> its cleaned and repaired page records."""
     pages, cleaning = clean_document(markdown_pages(content, document.document_id))
-    plain, _ = clean_document(plain_pages(content))
+    plain = clean_plain(plain_pages(content), cleaning)
     records = []
     for number, (text, plain_text) in enumerate(zip(pages, plain, strict=True), start=1):
         repaired, repair = repair_page(text, plain_text)
@@ -392,7 +406,7 @@ def corpus_totals(stats: list[DocumentStats]) -> CorpusTotals:
     )
 
 
-def _table(header: list[str], rows: list[list[str]]) -> str:
+def markdown_table(header: list[str], rows: list[list[str]]) -> str:
     """Header and rows -> a Markdown table."""
     lines = [header, ["---"] * len(header), *rows]
     return "\n".join("| " + " | ".join(line) + " |" for line in lines)
@@ -407,7 +421,7 @@ def render_report(stats: list[DocumentStats], sha256: str, repair_section: str =
     """Stats, the pages.jsonl hash and the repair section -> the report (no date: reruns match)."""
     stats = sorted(stats, key=lambda document: document.document_id)
     totals = corpus_totals(stats)
-    totals_table = _table(
+    totals_table = markdown_table(
         [
             "documents",
             "pages",
@@ -429,7 +443,7 @@ def render_report(stats: list[DocumentStats], sha256: str, repair_section: str =
             ]
         ],
     )
-    documents_table = _table(
+    documents_table = markdown_table(
         [
             "document",
             "pages",
