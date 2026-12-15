@@ -4,8 +4,86 @@ A retrieval-augmented generation (RAG) project over Reserve Bank of India (RBI) 
 for commercial banks. The evaluation harness is designed around fixed test sets, reported results,
 and a hard cap on API spend.
 
-**M1b status.** The RBI corpus lock and download scripts and the budget-checked LLM client are in
-place. Retrieval, answer generation, and evaluation are later milestones.
+**Status.** Built so far: the corpus (M1), the budget-checked LLM client, and parsing with formula
+repair (M2). Retrieval, answer generation, and evaluation are later milestones.
+
+## Reproduce our results
+
+One command runs everything built so far on your computer, and compares each result with the
+computer it was built on. You need [Git](https://git-scm.com/downloads) and
+[uv](https://docs.astral.sh/uv/getting-started/installation/). uv installs Python 3.12 and every
+library by itself.
+
+| System | Install uv |
+|---|---|
+| macOS, Linux | `curl -LsSf https://astral.sh/uv/install.sh \| sh` |
+| Windows (PowerShell) | `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 \| iex"` |
+
+Then:
+
+```sh
+git clone https://github.com/PranjalKumarMaurya/rag-eval-harness.git
+cd rag-eval-harness
+uv run python scripts/reproduce.py
+```
+
+| Step | Module | What it does |
+|---|---|---|
+| Look at this computer | Start | Reads the versions of Python and of the parsing libraries |
+| Check the code | M0 | Runs the style check and all unit tests |
+| Get the documents | M1 | Gets the 37 RBI PDFs and checks each one's SHA-256 |
+| Turn the PDFs into text, and repair damaged pages | M2 | Parses 2,641 pages and repairs the damaged ones |
+| Compare every page | M2 | Compares a fingerprint of every page, so one changed character shows |
+
+- The script says what it is doing at each point, and waits for Enter only at the start and
+  before anything would be paid.
+- Each result is marked `same` or `different` next to the build computer's, and a summary ends the
+  run. Everything shown is also saved under `runs/reproduce/`.
+- It needs no API key. If a page still needs a model on your computer, the script shows the
+  estimated cost and asks for a key and a spending limit. It checks the key for free first, asks
+  again if it is wrong, and never shows or saves it. Press Enter at the key question to skip.
+- Parsing takes most of the time: about 25 minutes on our laptop.
+
+If a result is different: when a library version differs, run `uv sync --locked` and try again.
+When only some pages differ, the layout model may round differently on your processor. Please open
+an issue with the saved output either way, so we can look.
+
+### Or let Claude Code set it up
+
+[Claude Code](https://code.claude.com/docs/en/setup) can check your computer, tell you what is
+missing, and explain the results. If you don't have it yet, install it:
+
+| System | Install Claude Code |
+|---|---|
+| macOS, Linux, WSL | `curl -fsSL https://claude.ai/install.sh \| bash` |
+| Windows (PowerShell) | `irm https://claude.ai/install.ps1 \| iex` |
+
+Clone the repo as above, start Claude Code in its folder, and paste the prompt below:
+
+```sh
+cd rag-eval-harness
+claude
+```
+
+```text
+I want to reproduce this repo's results. Read the "Reproduce our results" section of README.md.
+Check that Git and uv are installed, and tell me how to install anything missing. Run
+`uv sync --locked` and `uv run pytest -q`, and tell me if anything fails. Don't read .env or any
+API key, and make no paid API call. Then give me the exact command to run the reproduce script
+myself: it asks me questions, so it must run in my own terminal. When I paste its summary here,
+explain every result marked "different".
+```
+
+Claude ends with that command. Run it in a second terminal window, in the same folder. When it
+finishes, paste its summary back into Claude Code if anything is different.
+
+### When you add a module
+
+Add its step to `STEPS` in `scripts/reproduce.py`: what it does and why, the facts that show it
+worked, and the API keys it always needs (the script asks for those at the start). Add the step to
+the table above. Then run `uv run python scripts/reproduce.py --record` on the build computer and
+commit `data/reproduce_baseline.json`. Until then, the reproduce run marks the step's results as
+`missing`; a test fails if the step is missing from the table.
 
 ## Setup
 
@@ -159,10 +237,11 @@ CI runs the same checks on every pull request and on every push to `main` (job `
   - `guard.py`: checks a model's answer to a page against the PDF
   - `vision.py`: rereads pages with damaged formulas with a vision model, and keeps the answers
   - `recipes.py`: rebuilds an accepted answer from the parser's text and a small recipe
+  - `reproduce.py`: compares a run's results with those of the build computer
   - `llm/`: the only place that calls paid APIs. It holds the price table, ledger, budget guard and client.
 - `scripts/`: command-line entry points
-- `data/`: corpus sources and manifest, the vision manifest and recipes, and gitignored downloads and
-  answers
+- `data/`: corpus sources and manifest, the vision manifest and recipes, the reproduce baseline, and
+  gitignored downloads and answers
 - `experiments/`: scripts behind a decision or a results table, such as the guard's damage test
 - `tests/`: mirrors `src/`
 - `runs/` (gitignored): per-run call logs and the spend ledger

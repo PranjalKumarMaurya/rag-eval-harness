@@ -16,7 +16,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(hide_input_in_errors=True, frozen=True)
 
     anthropic_api_key: SecretStr
-    voyage_api_key: SecretStr
+    voyage_api_key: SecretStr | None = None  # required from the module that embeds
     budget_total_usd: float = Field(gt=0)
     budget_per_run_usd: float = Field(gt=0)
 

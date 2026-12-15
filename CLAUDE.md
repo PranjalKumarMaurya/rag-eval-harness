@@ -33,6 +33,7 @@ Built module by module; the owner designs each module and must be able to explai
 - Lint: `uv run ruff check . && uv run ruff format --check .`
 - Format: `uv run ruff format .`
 - All checks (run before every commit): `make check`
+- Reproduce everything and compare with the build computer: `uv run python scripts/reproduce.py`
 
 ## Layout
 <!-- Where each kind of file goes. -->
@@ -51,6 +52,12 @@ Built module by module; the owner designs each module and must be able to explai
 - Tests never touch the network (pytest-socket enforces it); paid clients are faked in tests
 - Prices live in one table with the date and source URL
 - Git: one branch per module named `mN-<name>`; PR into `main`; CI job `lint-and-test` must pass
+- Every module adds its step to `STEPS` in `scripts/reproduce.py` (a step that always needs a paid
+  API lists its keys, and is asked for them at the start), records the results with `--record` on
+  the build computer, and commits `data/reproduce_baseline.json`
+- The README is for strangers who clone the repo: every module keeps its reproduce table, commands and
+  update steps current. A short Claude Code prompt goes only with the major sections, next to the
+  manual steps, never instead of them
 
 ## End of every session
 Write `docs/sessions/SNN-<module>.md` from `docs/sessions/TEMPLATE.md`.

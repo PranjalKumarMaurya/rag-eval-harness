@@ -35,3 +35,25 @@ def anthropic_provider(api_key: SecretStr, client: anthropic.Anthropic | None = 
         )
 
     return call
+
+
+def check_key(api_key: SecretStr, client: anthropic.Anthropic | None = None) -> str | None:
+    """API key -> None if Anthropic accepts it, or why not, in plain words. Costs nothing.
+
+    It lists one model, which needs a valid key but uses no tokens. So a key without credit passes;
+    its first paid call fails instead.
+    """
+    sdk = client or anthropic.Anthropic(
+        api_key=api_key.get_secret_value(), max_retries=1, timeout=30.0
+    )
+    try:
+        sdk.models.list(limit=1)
+    except anthropic.AuthenticationError:
+        return "Anthropic does not accept this key. It may be mistyped, revoked or expired."
+    except anthropic.PermissionDeniedError:
+        return "This key is not allowed to use the API (permission denied)."
+    except anthropic.APIConnectionError:
+        return "Could not reach Anthropic. Check the internet connection."
+    except anthropic.APIStatusError as error:
+        return f"Anthropic answered with an error (HTTP {error.status_code}). Try again later."
+    return None

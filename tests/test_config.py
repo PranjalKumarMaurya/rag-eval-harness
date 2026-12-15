@@ -38,9 +38,9 @@ def test_loads_all_settings_from_env(clean_env: pytest.MonkeyPatch) -> None:
 def test_missing_key_error_names_variable_and_does_not_leak_key(
     clean_env: pytest.MonkeyPatch,
 ) -> None:
-    # Anthropic key IS set; Voyage key is missing. The error must name VOYAGE_API_KEY
-    # without echoing the Anthropic key anywhere, including the full formatted traceback.
-    clean_env.setenv("ANTHROPIC_API_KEY", ANTHROPIC_SENTINEL)
+    # Voyage key IS set; Anthropic key is missing. The error must name ANTHROPIC_API_KEY
+    # without echoing the Voyage key anywhere, including the full formatted traceback.
+    clean_env.setenv("VOYAGE_API_KEY", VOYAGE_SENTINEL)
     clean_env.setenv("BUDGET_TOTAL_USD", "20")
     clean_env.setenv("BUDGET_PER_RUN_USD", "2")
 
@@ -49,15 +49,22 @@ def test_missing_key_error_names_variable_and_does_not_leak_key(
 
     message = str(excinfo.value)
     full_traceback = "".join(traceback.format_exception(excinfo.value))
-    assert "VOYAGE_API_KEY" in message
+    assert "ANTHROPIC_API_KEY" in message
     assert "Field required" in message
-    assert ANTHROPIC_SENTINEL not in message
-    assert ANTHROPIC_SENTINEL not in full_traceback
+    assert VOYAGE_SENTINEL not in message
+    assert VOYAGE_SENTINEL not in full_traceback
     # Pydantic truncates input_value to ~50 bytes, so a leak can show only a key's first
     # characters; checking for the whole sentinel alone would miss that. No input_value at all:
     assert "input_value" not in full_traceback
     assert excinfo.value.__cause__ is None
     assert excinfo.value.__suppress_context__ is True
+
+
+def test_the_voyage_key_may_be_missing_until_a_module_embeds(clean_env: pytest.MonkeyPatch) -> None:
+    clean_env.setenv("ANTHROPIC_API_KEY", ANTHROPIC_SENTINEL)
+    clean_env.setenv("BUDGET_TOTAL_USD", "20")
+    clean_env.setenv("BUDGET_PER_RUN_USD", "2")
+    assert load_settings().voyage_api_key is None
 
 
 def test_invalid_budget_error_does_not_echo_values(clean_env: pytest.MonkeyPatch) -> None:
