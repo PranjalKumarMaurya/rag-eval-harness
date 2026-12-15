@@ -6,6 +6,8 @@ name: Reproduce
 on:
   push:
     branches: [main, "m*-*"]
+    # A push that changes only notes and results can't change what this compares. CI still checks it.
+    paths-ignore: ["docs/**"]
   workflow_dispatch:
 
 permissions:

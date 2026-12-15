@@ -13,6 +13,7 @@ from rag_eval.llm import Ledger
 from rag_eval.parsing import (
     ParsedDocument,
     ParsingError,
+    available_cores,
     corpus_totals,
     parse_corpus,
     render_report,
@@ -51,6 +52,12 @@ def main() -> int:
         action="store_true",
         help="accept cached answers that data/vision_manifest.json does not list, and list them",
     )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=available_cores(),
+        help="processes that parse documents at the same time (default: every usable core)",
+    )
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parents[1]
@@ -71,7 +78,8 @@ def main() -> int:
     try:
         documents = load_manifest(root / "data" / "manifest.csv")
         started = time.perf_counter()
-        for document in parse_corpus(documents, raw_dir):
+        print(f"Parsing {len(documents)} documents in {args.workers} processes", flush=True)
+        for document in parse_corpus(documents, raw_dir, args.workers):
             parsed.append(document)
             done = document.stats
             print(
@@ -82,6 +90,7 @@ def main() -> int:
                 flush=True,
             )
 
+        parsed.sort(key=lambda document: document.document.document_id)  # as with one process
         after_text = parsed
         parsed, glyph_pages = repair_by_glyphs(after_text, load_pdf, overrides)
         print(

@@ -353,3 +353,35 @@ def test_pages_jsonl_is_sorted_by_document_then_page(tmp_path):
         ("rbi-1", 2),
         ("rbi-2", 1),
     ]
+
+
+def test_two_processes_give_exactly_what_one_gives(tmp_path):
+    first = make_pdf(BODIES, table_page=TABLE_PAGE)
+    second = make_pdf(list(reversed(BODIES)))
+    documents = []
+    for document_id, content in (("rbi-90011", first), ("rbi-90012", second)):
+        (tmp_path / f"{document_id}.pdf").write_bytes(content)
+        documents.append(manifest_document(document_id, content))
+
+    alone = list(parse_corpus(documents, tmp_path, workers=1))
+    together = list(parse_corpus(documents, tmp_path, workers=2))
+
+    def by_id(parsed):
+        return sorted(parsed, key=lambda document: document.document.document_id)
+
+    assert [document.document.document_id for document in alone] == ["rbi-90011", "rbi-90012"]
+    assert by_id(together) == by_id(alone)
+
+
+def test_a_worker_runs_the_layout_model_on_one_thread(monkeypatch):
+    import onnxruntime
+
+    monkeypatch.setattr(onnxruntime, "SessionOptions", onnxruntime.SessionOptions)  # undone after
+    parsing._one_thread_per_model()
+    options = onnxruntime.SessionOptions()
+    assert (options.intra_op_num_threads, options.inter_op_num_threads) == (1, 1)
+    assert options.enable_cpu_mem_arena  # everything else keeps its default
+
+
+def test_usable_cores_are_at_least_one():
+    assert parsing.available_cores() >= 1

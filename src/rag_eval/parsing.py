@@ -2,9 +2,12 @@
 
 import hashlib
 import json
+import multiprocessing
+import os
 import re
 from collections import Counter
 from collections.abc import Iterable, Iterator
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, replace
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -405,16 +408,62 @@ def parse_document(document: Document, content: bytes) -> ParsedDocument:
     return ParsedDocument(document, records, cleaning, damaged)
 
 
-def parse_corpus(documents: list[Document], raw_dir: Path) -> Iterator[ParsedDocument]:
-    """Manifest documents and the raw PDF folder -> one ParsedDocument each, by document_id.
+def parse_corpus(
+    documents: list[Document], raw_dir: Path, workers: int = 1
+) -> Iterator[ParsedDocument]:
+    """Manifest documents and the raw PDF folder -> one ParsedDocument each.
 
     Every PDF is read and checked against the manifest before the first one is parsed, so a
     missing or changed file stops the run in seconds (CorpusError naming the document).
+    With one worker the documents come by document_id. With more, each worker process parses
+    whole documents, the largest first so the longest one never starts last, and they come in
+    the order they finish; a document's pages are the same either way.
     """
     ordered = sorted(documents, key=lambda document: document.document_id)
-    contents = [read_verified_pdf(document, raw_dir) for document in ordered]
-    for document, content in zip(ordered, contents, strict=True):
-        yield parse_document(document, content)
+    jobs = [(document, read_verified_pdf(document, raw_dir)) for document in ordered]
+    if workers <= 1 or len(jobs) <= 1:
+        for document, content in jobs:
+            yield parse_document(document, content)
+        return
+    jobs.sort(key=lambda job: len(job[1]), reverse=True)  # file size: the best guess of work
+    pool = ProcessPoolExecutor(
+        max_workers=min(workers, len(jobs)),
+        mp_context=multiprocessing.get_context("spawn"),  # the same start on every system
+        initializer=_one_thread_per_model,
+    )
+    try:
+        futures = [pool.submit(parse_document, document, content) for document, content in jobs]
+        for future in as_completed(futures):
+            yield future.result()
+    finally:
+        pool.shutdown(cancel_futures=True)  # after an error, the documents not started never run
+
+
+def available_cores() -> int:
+    """This process's usable CPU cores (a container or a CPU limit can allow fewer than exist)."""
+    if hasattr(os, "sched_getaffinity"):  # Linux
+        return max(1, len(os.sched_getaffinity(0)))
+    return max(1, os.cpu_count() or 1)
+
+
+def _one_thread_per_model() -> None:
+    """In a worker process: the layout model runs on one core, so workers don't fight over cores.
+
+    pymupdf-layout makes its ONNX sessions on first use with default options, which start one
+    thread per core. Its sessions are made with `onnxruntime.SessionOptions()`, so options with
+    one thread are handed out from here on; the process parses nothing before this runs.
+    """
+    import onnxruntime
+
+    make_options = onnxruntime.SessionOptions
+
+    def one_thread() -> onnxruntime.SessionOptions:
+        options = make_options()
+        options.intra_op_num_threads = 1
+        options.inter_op_num_threads = 1
+        return options
+
+    onnxruntime.SessionOptions = one_thread
 
 
 def write_pages(records: Iterable[PageRecord], path: Path) -> str:
