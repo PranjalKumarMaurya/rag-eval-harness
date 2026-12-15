@@ -9,9 +9,10 @@ Built module by module; the owner designs each module and must be able to explai
 1. **Secrets.** Never read, print, echo, cat, grep or log `.env`. Code loads keys via environment
    variables only. Never write a key into any file, test, log or commit.
 2. **Git.** Commit on request only. Claude may push module branches (`mN-*`) to origin to run CI, and
-   read the results with `gh`. Never push `main`, never `--force`, never merge: the owner opens and merges
-   pull requests. Remote is the personal account via the `github-personal` SSH alias. Small commits with
-   messages that explain why.
+   read the results with `gh`. `gh` is used only when `gh auth status` shows the account PranjalKumarMaurya;
+   otherwise read CI from the public API with curl. Never use the ZeFlash account or key. Never push `main`,
+   never `--force`, never merge: the owner opens and merges pull requests. Remote is the personal account via
+   the `github-personal` SSH alias. Small commits with messages that explain why.
 3. **Scope.** One module per session. Touch only the files the session's task names; anything else,
    ask first.
 4. **Spend.** No paid API call outside the budget-checked client. Tests never call a paid API
