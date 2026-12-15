@@ -5,6 +5,8 @@ import hashlib
 import json
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 from test_vision import DAMAGED, GOOD, HAIKU, PROSE, V1, make_parsed
 
 from rag_eval.recipes import (
@@ -124,3 +126,40 @@ def test_the_file_is_one_readable_line_per_page(tmp_path):
         {"document_id": "a", "page": 2, "steps": ["x"]},
         {"document_id": "b", "page": 1, "steps": [[0, 2], "ρ"]},
     ]
+
+
+# --- properties (Hypothesis) ---------------------------------------------------------------------
+
+
+@given(page=st.text(max_size=200), answer=st.text(max_size=200))
+def test_a_recipe_turns_its_page_into_its_answer_whatever_the_texts(page, answer):
+    assert follow(make_steps(page, answer), page) == answer
+
+
+# str.splitlines() also breaks lines at these three, and json.dumps(ensure_ascii=False) writes them
+# unescaped, so read_recipes can't read a recipe that holds one (the known bug below).
+LINE_BREAKS_JSON_KEEPS = "\x85\u2028\u2029"
+READABLE = st.text(st.characters(exclude_characters=LINE_BREAKS_JSON_KEEPS), max_size=200)
+
+
+@given(page=READABLE, answer=READABLE)
+def test_a_recipe_still_works_after_the_file_round_trip(tmp_path_factory, page, answer):
+    path = tmp_path_factory.mktemp("recipes") / "vision_recipes.jsonl"
+    write_recipes([Recipe("rbi-90001", 1, make_steps(page, answer))], path)
+    [recipe] = read_recipes(path)
+    assert follow(recipe.steps, page) == answer
+
+
+# Found by Hypothesis on random examples (shrunk to page='', answer='\x85'). Not fixed here: the
+# branch makes no behaviour change. strict=True: once fixed, this test fails until the mark goes.
+@pytest.mark.xfail(
+    strict=True,
+    raises=json.JSONDecodeError,
+    reason="known bug: read_recipes splits lines with str.splitlines()",
+)
+@pytest.mark.parametrize("separator", list(LINE_BREAKS_JSON_KEEPS))
+def test_a_recipe_holding_a_unicode_line_break_can_be_read_back(tmp_path, separator):
+    path = tmp_path / "vision_recipes.jsonl"
+    recipe = Recipe("rbi-90001", 1, (f"before{separator}after",))
+    write_recipes([recipe], path)
+    assert read_recipes(path) == [recipe]

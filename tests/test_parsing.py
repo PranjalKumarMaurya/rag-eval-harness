@@ -2,11 +2,15 @@
 
 import hashlib
 import json
+import string
+from collections import Counter
 from datetime import date
 from pathlib import Path
 
 import pymupdf
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from rag_eval import parsing
 from rag_eval.corpus import CorpusError, Document
@@ -385,3 +389,43 @@ def test_a_worker_runs_the_layout_model_on_one_thread(monkeypatch):
 
 def test_usable_cores_are_at_least_one():
     assert parsing.available_cores() >= 1
+
+
+# --- properties (Hypothesis) ---------------------------------------------------------------------
+
+# Few letters, so that generated lines often differ only in their digits, as running headers do.
+BODY_WORD = st.text("abAB", min_size=1, max_size=4)
+
+
+@st.composite
+def documents(draw: st.DrawFn) -> tuple[list[str], list[list[str]]]:
+    """-> a document's pages, and each page's body lines: each holds a letter and a number.
+
+    Every page starts with the same header, sometimes in italics, and may end with its number.
+    """
+    header = draw(st.text(string.ascii_letters + string.digits + " ", min_size=5, max_size=40))
+    header = f"_{header.strip()}_" if draw(st.booleans()) else header.strip() or "Header"
+    pages, bodies = [], []
+    for number in range(1, draw(st.integers(1, 8)) + 1):
+        parts = st.tuples(BODY_WORD, st.integers(0, 999), BODY_WORD)
+        body = [f"{a} {n} {b}" for a, n, b in draw(st.lists(parts, min_size=1, max_size=5))]
+        ending = [str(number)] if draw(st.booleans()) else []
+        pages.append("\n".join([header, *body, *ending]))
+        bodies.append(body)
+    return pages, bodies
+
+
+@given(document=documents())
+def test_cleaning_never_removes_a_body_line_that_holds_a_number(document):
+    pages, bodies = document
+    cleaned, _ = clean_document(pages)
+    # The documented rule: a line is boilerplate only if its normalised form is on more than half
+    # of the pages, and on at least two. Every other body line must come out as it went in.
+    on_pages = Counter(
+        key for text in pages for key in {normalise(line) for line in text.splitlines()}
+    )
+    for text, body in zip(cleaned, bodies, strict=True):
+        for line in body:
+            count = on_pages[normalise(line)]
+            if count < 2 or count * 2 <= len(pages):
+                assert line in text.splitlines()

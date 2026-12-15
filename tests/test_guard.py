@@ -2,8 +2,12 @@
 
 import dataclasses
 import json
+import string
+from decimal import Decimal
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from rag_eval.glyphs import Character
 from rag_eval.guard import (
@@ -243,3 +247,85 @@ def test_overrides_are_read_from_json(tmp_path):
     path = tmp_path / "guard_overrides.json"
     path.write_text(json.dumps([dataclasses.asdict(OVERRIDE)]), encoding="utf-8")
     assert read_overrides(path) == [OVERRIDE]
+
+
+# --- properties (Hypothesis) ---------------------------------------------------------------------
+
+
+def indian(n: int) -> str:
+    """An integer -> its Indian grouping: 1,00,000 and 12,34,56,789."""
+    digits = str(n)
+    head, pairs = digits[:-3], []
+    while head:
+        pairs.insert(0, head[-2:])
+        head = head[:-2]
+    return ",".join([*pairs, digits[-3:]])
+
+
+@given(
+    whole=st.integers(0, 10**12),
+    fraction=st.text("0123456789", max_size=6),
+    grouping=st.sampled_from(["none", "indian", "western"]),
+    per_cent=st.booleans(),
+)
+def test_a_number_has_one_value_whatever_its_grouping_zeros_or_per_cent_sign(
+    whole, fraction, grouping, per_cent
+):
+    written = {"none": str(whole), "indian": indian(whole), "western": f"{whole:,}"}[grouping]
+    if fraction:
+        written += f".{fraction}"
+    # Decimal is the judge, not our code: 1,00,000.50 and 100000.5 have one value.
+    value = Decimal(f"{whole}.{fraction}" if fraction else str(whole))
+    sign = "%" if per_cent else ""
+    assert numbers(f"Loans of ₹{written}{sign} or more") == [format(value.normalize(), "f")]
+
+
+@given(fraction=st.text("0123456789", min_size=1, max_size=6))
+def test_a_decimal_without_its_leading_zero_has_the_same_value(fraction):
+    assert numbers(f"a weight of .{fraction}") == numbers(f"a weight of 0.{fraction}")
+
+
+WORD = st.text(string.ascii_letters, min_size=1, max_size=8)
+NUMBER = st.one_of(
+    st.integers(0, 10**6).map(str),
+    st.decimals(0, 10**4, places=2, allow_nan=False, allow_infinity=False).map(str),
+)
+
+
+@st.composite
+def printed_rows(draw: st.DrawFn) -> list[list[str]]:
+    """-> rows of words and numbers, each row with a word: a row of one number is a page number."""
+    rows = draw(st.lists(st.lists(st.one_of(WORD, NUMBER), max_size=8), min_size=1, max_size=6))
+    return [[draw(WORD), *row] for row in rows]
+
+
+def as_text(rows: list[list[str]]) -> str:
+    return "\n".join(" ".join(row) for row in rows)
+
+
+@given(rows=printed_rows())
+def test_an_answer_identical_to_the_page_always_passes(rows):
+    reference = reference_for(*[[" ".join(row)] for row in rows])
+    assert rejection(as_text(rows), "end_turn", reference) is None
+
+
+@given(rows=printed_rows(), data=st.data())
+def test_changing_any_one_number_always_fails(rows, data):
+    places = [
+        (r, t) for r, row in enumerate(rows) for t, token in enumerate(row) if token[0].isdigit()
+    ]
+    if not places:
+        rows[0].append("7")
+        places = [(0, len(rows[0]) - 1)]
+    reference = reference_for(*[[" ".join(row)] for row in rows])
+    r, t = data.draw(st.sampled_from(places))
+    rows[r][t] = str(Decimal(rows[r][t]) + data.draw(st.integers(1, 1000)))
+    assert rejection(as_text(rows), "end_turn", reference) is not None
+
+
+@given(rows=printed_rows(), data=st.data())
+def test_adding_any_one_number_always_fails(rows, data):
+    reference = reference_for(*[[" ".join(row)] for row in rows])
+    r = data.draw(st.integers(0, len(rows) - 1))
+    rows[r].insert(data.draw(st.integers(0, len(rows[r]))), data.draw(NUMBER))
+    assert rejection(as_text(rows), "end_turn", reference) is not None
