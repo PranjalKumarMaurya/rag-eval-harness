@@ -24,7 +24,9 @@ class Settings(BaseSettings):
 def load_settings() -> Settings:
     """Read settings from the environment -> Settings, or raise ConfigError naming bad variables."""
     try:
-        return Settings()
+        # pydantic-settings fills the required fields from the environment at run time; pyright
+        # sees only the constructor's signature, so it reports them missing.
+        return Settings()  # pyright: ignore[reportCallIssue]
     except ValidationError as exc:
         problems = [
             f"{'.'.join(str(part) for part in err['loc']).upper()} ({err['msg']})"

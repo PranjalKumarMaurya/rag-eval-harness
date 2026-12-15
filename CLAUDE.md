@@ -39,6 +39,7 @@ Built module by module; the owner designs each module and must be able to explai
 - Setup: `uv sync`
 - Test: `uv run pytest -q`
 - Lint: `uv run ruff check . && uv run ruff format --check .`
+- Type check: `uv run pyright` (src/, mode "standard")
 - Format: `uv run ruff format .`
 - All checks (run before every commit): `make check`
 - Reproduce everything and compare with the build computer: `uv run python scripts/reproduce.py`
