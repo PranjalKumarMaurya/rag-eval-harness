@@ -37,11 +37,12 @@ Built module by module; the owner designs each module and must be able to explai
 ## Commands
 <!-- Claude runs these exact commands; it must not invent alternatives. -->
 - Setup: `uv sync`
-- Test: `uv run pytest -q`
+- Test: `uv run pytest -q` (all tests, as CI runs them)
+- Fast tests, as in `make check`: `uv run pytest -q -m "not slow"` (markers: unit, integration, slow)
 - Lint: `uv run ruff check . && uv run ruff format --check .`
 - Type check: `uv run pyright` (src/, mode "standard")
 - Format: `uv run ruff format .`
-- All checks (run before every commit): `make check`
+- All checks (run before every commit): `make check` (ruff, pyright, tests without `slow`)
 - Reproduce everything and compare with the build computer: `uv run python scripts/reproduce.py`
 
 ## Layout

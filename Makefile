@@ -1,5 +1,5 @@
 # Commands mirror CLAUDE.md exactly. `make check` must pass before every commit.
-.PHONY: setup lint typecheck format test check
+.PHONY: setup lint typecheck format test test-fast check
 
 setup:
 	uv sync
@@ -17,4 +17,8 @@ format:
 test:
 	uv run pytest -q
 
-check: lint typecheck test
+# Without the tests marked slow (a real PDF parse); CI runs them all.
+test-fast:
+	uv run pytest -q -m "not slow"
+
+check: lint typecheck test-fast

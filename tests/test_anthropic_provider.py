@@ -10,6 +10,9 @@ from pydantic import SecretStr
 from rag_eval.llm import ProviderError, TextOutput
 from rag_eval.llm.anthropic_provider import anthropic_provider, check_key
 
+# The real SDK runs end to end here, down to its HTTP layer.
+pytestmark = pytest.mark.integration
+
 REQUEST = {"max_tokens": 50, "messages": [{"role": "user", "content": "PAGE-TEXT"}]}
 
 

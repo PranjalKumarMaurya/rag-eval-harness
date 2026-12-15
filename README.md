@@ -253,7 +253,8 @@ uv run python scripts/parse_corpus.py --no-vision       # makes no API call
 ## Checks
 
 ```sh
-make check   # ruff check + ruff format --check + pyright + pytest (tests cannot touch the network)
+make check   # ruff check + ruff format --check + pyright + pytest without slow tests
+make test    # every test, slow ones too (tests cannot touch the network)
 ```
 
 CI runs the same checks on every pull request and on every push to `main` or a module branch (job

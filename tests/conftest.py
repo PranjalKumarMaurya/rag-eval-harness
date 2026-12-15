@@ -20,6 +20,13 @@ settings.register_profile("repo", derandomize=True, database=None, deadline=None
 settings.load_profile("repo")
 
 
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Every test not marked integration is a unit test, so `-m unit` selects exactly those."""
+    for item in items:
+        if item.get_closest_marker("integration") is None:
+            item.add_marker(pytest.mark.unit)
+
+
 class FakeProvider:
     """Stands in for a paid SDK: records each (model, request) and returns fixed token counts."""
 

@@ -85,6 +85,8 @@ def sample(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Document, Pa
 # --- parsing real PDFs -----------------------------------------------------------------------
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_running_header_and_page_numbers_are_removed_and_body_is_kept(sample):
     _, _, parsed = sample
     for record, body in zip(parsed.records, BODIES, strict=True):
@@ -96,6 +98,8 @@ def test_running_header_and_page_numbers_are_removed_and_body_is_kept(sample):
     assert parsed.stats.cleaning.page_numbers == 5
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_pages_are_one_based_and_continuous_and_carry_the_citation(sample):
     _, document, parsed = sample
     assert [record.page for record in parsed.records] == [1, 2, 3, 4, 5]
@@ -105,6 +109,8 @@ def test_pages_are_one_based_and_continuous_and_carry_the_citation(sample):
     assert all(record.chars == len(record.text) for record in parsed.records)
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_near_empty_page_is_flagged_low_text_and_kept(sample):
     _, _, parsed = sample
     assert parsed.records[2].text == "x"
@@ -112,6 +118,8 @@ def test_near_empty_page_is_flagged_low_text_and_kept(sample):
     assert parsed.stats.low_text_pages == (3,)
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_ruled_table_survives_as_markdown_table(sample):
     _, _, parsed = sample
     text = parsed.records[TABLE_PAGE - 1].text
@@ -121,6 +129,8 @@ def test_ruled_table_survives_as_markdown_table(sample):
     assert "|Retail|75%|20|" in text
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_two_runs_write_byte_identical_pages_jsonl(sample, tmp_path):
     raw_dir, document, first = sample
     [second] = parse_corpus([document], raw_dir)
@@ -144,6 +154,8 @@ def test_two_runs_write_byte_identical_pages_jsonl(sample, tmp_path):
     ]
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 @pytest.mark.parametrize(
     ("problem", "message"),
     [
@@ -336,6 +348,8 @@ def test_whole_page_becomes_plain_text_only_without_a_table():
     assert repair_page(with_table, plain) == (with_table, "none")
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_parsed_pages_record_repair_and_damage(sample):
     _, _, parsed = sample
     assert {(record.repair, record.damage) for record in parsed.records} == {("none", 0)}
@@ -359,6 +373,8 @@ def test_pages_jsonl_is_sorted_by_document_then_page(tmp_path):
     ]
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_two_processes_give_exactly_what_one_gives(tmp_path):
     first = make_pdf(BODIES, table_page=TABLE_PAGE)
     second = make_pdf(list(reversed(BODIES)))

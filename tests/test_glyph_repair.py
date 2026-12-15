@@ -88,6 +88,8 @@ def repair(*kinds: str):
     return before, after, found, content
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_a_broken_font_map_is_fixed_by_the_glyphs_and_the_page_leaves_the_ladder():
     before, after, [found], _ = repair("inline")
     assert before.records[0].damage and "KRWA" not in before.records[0].text
@@ -97,6 +99,8 @@ def test_a_broken_font_map_is_fixed_by_the_glyphs_and_the_page_leaves_the_ladder
     assert found.fixed and found.damage_before and not found.damage_after
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_a_stacked_fraction_still_goes_to_vision_with_the_right_letters(tmp_path):
     _, after, [found], content = repair("fraction")
     [record] = after.records
@@ -111,6 +115,8 @@ def test_a_stacked_fraction_still_goes_to_vision_with_the_right_letters(tmp_path
     assert result.documents[0].records == [record]  # flagged, and it keeps the right letters
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_a_sound_page_is_untouched():
     before, after, found, _ = repair("sound", "inline")
     assert after.records[0] == before.records[0]
@@ -120,6 +126,8 @@ def test_a_sound_page_is_untouched():
     assert (after, found) == (before, [])
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_a_page_that_the_guard_refuses_stays_on_the_ladder(monkeypatch):
     monkeypatch.setattr(glyph_repair, "rejection", lambda *_: "letters differ")
     _, after, [found], _ = repair("inline")
@@ -127,6 +135,8 @@ def test_a_page_that_the_guard_refuses_stays_on_the_ladder(monkeypatch):
     assert after.records[0].pending
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_another_version_of_the_font_is_left_alone(monkeypatch):
     monkeypatch.setattr(glyph_repair, "GLYPH_COUNT", FONT.glyph_count + 1)
     before, after, found, _ = repair("inline")
@@ -163,6 +173,8 @@ def test_stacked_structure_is_found_by_position(characters, bars, kinds):
     assert stacked_structure(characters, bars) == kinds
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_damage_alone_would_miss_the_lost_fraction():
     # The reason for the stacked rule: the letters are right, so damage() has nothing to say.
     _, after, _, _ = repair("fraction")

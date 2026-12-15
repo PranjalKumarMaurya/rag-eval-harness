@@ -51,4 +51,10 @@ minversion = "9.0"
 testpaths = ["tests"]
 # --disable-socket: pytest-socket makes any network access in a test raise SocketBlockedError.
 addopts = ["-ra", "--disable-socket"]
+# strict (below) refuses a mark that is not listed here.
+markers = [
+    "unit: our functions on data made in the test; every test not marked integration",
+    "integration: a real engine end to end: a PDF parse, the SDK's HTTP layer, reproduce.py's main",
+    "slow: runs pymupdf4llm's layout model or a process pool; make check skips these, CI does not",
+]
 strict = true
