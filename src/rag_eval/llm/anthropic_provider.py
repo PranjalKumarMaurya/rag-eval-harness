@@ -1,6 +1,9 @@
 """The Anthropic adapter for BudgetedClient: one Messages API request -> text and token counts."""
 
+from collections.abc import Callable
+
 import anthropic
+import httpx2
 from pydantic import SecretStr
 
 from rag_eval.llm.client import ProviderError, ProviderFn, ProviderResult, TextOutput
@@ -57,3 +60,30 @@ def check_key(api_key: SecretStr, client: anthropic.Anthropic | None = None) -> 
     except anthropic.APIStatusError as error:
         return f"Anthropic answered with an error (HTTP {error.status_code}). Try again later."
     return None
+
+
+# --- recording one real answer, for the contract test -------------------------------------------
+
+Recorded = list[tuple[int, bytes]]  # (HTTP status, body) of each response, in order
+
+
+def keep_responses(responses: Recorded) -> Callable[[httpx2.Response], None]:
+    """An empty list -> an HTTP event hook that appends each response's status and body to it."""
+
+    def keep(response: httpx2.Response) -> None:
+        response.read()  # a response hook runs before the body is read
+        responses.append((response.status_code, response.content))
+
+    return keep
+
+
+def recording_sdk(api_key: SecretStr, responses: Recorded) -> anthropic.Anthropic:
+    """API key and an empty list -> an SDK client that records every response into the list.
+
+    Only scripts/record_contract.py uses it. The SDK's own HTTP client is kept, with its timeouts,
+    limits and retries; the only change is the hook.
+    """
+    http_client = anthropic.DefaultHttpxClient(
+        event_hooks={"response": [keep_responses(responses)]}
+    )
+    return anthropic.Anthropic(api_key=api_key.get_secret_value(), http_client=http_client)
