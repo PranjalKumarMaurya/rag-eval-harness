@@ -34,6 +34,13 @@ def script():
     del sys.modules["reproduce"]
 
 
+@pytest.fixture(autouse=True)
+def not_on_github(monkeypatch):
+    """Tests also run on GitHub: a test's made-up verdict must never reach the real run's page."""
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+
+
 # --- comparing -------------------------------------------------------------------------------
 
 
@@ -391,3 +398,48 @@ def test_a_new_test_needs_no_new_baseline_but_a_skipped_one_fails(script, monkey
     }
     rows = compare(step.facts, checks("257 passed, 2 skipped in 9s"), built)
     assert [row.label for row in rows if row.verdict == "different"] == ["unit tests skipped"]
+
+
+def test_github_annotations_carry_the_verdict(script, monkeypatch, tmp_path, capsys):
+    def step(key, value):
+        return script.Step(key, "M9", key.title(), "w", "y", (Fact("n", "pages"),), lambda r: value)
+
+    def commands():
+        return [line for line in capsys.readouterr().out.splitlines() if line.startswith("::")]
+
+    monkeypatch.setattr(script, "ROOT", tmp_path)
+    monkeypatch.setattr(script, "BASELINE", tmp_path / "baseline.json")
+    monkeypatch.setattr(script, "STEPS", (step("a", {"n": 1}), step("b", {"n": 2})))
+    monkeypatch.setattr(sys, "argv", ["reproduce.py", "--record"])
+    assert script.main() == 0
+    capsys.readouterr()
+    monkeypatch.setattr(sys, "argv", ["reproduce.py"])
+    assert script.main() == 0
+    assert commands() == []  # only on GitHub
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    assert script.main() == 0
+    (notice,) = commands()
+    assert notice.startswith("::notice title=Reproduce on ")
+    assert notice.endswith(
+        "%3A same as the build computer::A: 1 of 1 the same%0AB: 1 of 1 the same"
+    )
+    monkeypatch.setattr(script, "STEPS", (step("a", {"n": 1}), step("b", {"n": 3})))
+    assert script.main() == 1
+    error_b, verdict = commands()
+    assert error_b.startswith("::error title=Reproduce on ")
+    assert error_b.endswith("%3A B::pages: build computer 2, here 3")
+    assert verdict.endswith("%3A not the same::A: 1 of 1 the same%0AB: 0 of 1 the same")
+
+
+def test_an_annotation_survives_commas_colons_percents_and_new_lines(script):
+    assert script._command("error", "Turn the PDFs into text, and: repair", "50% done\nnext") == (
+        "::error title=Turn the PDFs into text%2C and%3A repair::50%25 done%0Anext"
+    )
+    assert len(script._command("notice", "t", "x" * 9000)) < 4096
+
+
+def test_a_stopped_run_says_why_in_its_annotation(script):
+    (verdict,) = script.annotations({}, "parse_corpus.py failed\nlast line", good=False)
+    assert "%3A stopped::parse_corpus.py failed%0Alast line%0A%0A" in verdict
+    assert "Check the code%3A not finished" not in verdict  # only the title is escaped that way
+    assert "Check the code: not finished" in verdict

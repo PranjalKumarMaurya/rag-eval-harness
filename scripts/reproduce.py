@@ -698,6 +698,9 @@ def summary(run: Run, results: dict[str, tuple[list[Comparison], float]], failur
     if page := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(page, "a", encoding="utf-8") as file:
             file.write(markdown_summary(results, failure, text))
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        for command in annotations(results, failure, good):
+            print(command, flush=True)  # plain print: a workflow command must start its own line
     return good
 
 
@@ -729,6 +732,54 @@ def markdown_summary(
     if differences:
         lines += ["Different, as build computer then here:", "", *differences, ""]
     return "\n".join(lines) + "\n"
+
+
+def annotations(
+    results: dict[str, tuple[list[Comparison], float]], failure: str, good: bool
+) -> list[str]:
+    """The verdicts -> GitHub Actions annotations: one per step with a difference, then the verdict.
+
+    Annotations show on the run's page and in GitHub's public API, which needs no login; the log
+    and the saved output do. GitHub keeps 10 errors per step; this writes one per step, plus one.
+    """
+    where = f"Reproduce on {platform.system()} {platform.machine()}"
+    commands, counts = [], []
+    for step in STEPS:
+        if step.key not in results:
+            counts.append(f"{step.title}: not finished")
+            continue
+        rows = results[step.key][0]
+        compared = [row for row in rows if row.verdict != "info"]
+        wrong = [row for row in compared if row.verdict != "same"]
+        counts.append(f"{step.title}: {len(compared) - len(wrong)} of {len(compared)} the same")
+        if wrong:
+            text = "; ".join(
+                f"{row.label}: build computer {row.built}, here {row.here}" for row in wrong
+            )
+            commands.append(_command("error", f"{where}: {step.title}", text))
+    if good:
+        commands.append(
+            _command("notice", f"{where}: same as the build computer", "\n".join(counts))
+        )
+    elif failure:
+        commands.append(
+            _command("error", f"{where}: stopped", failure + "\n\n" + "\n".join(counts))
+        )
+    else:
+        commands.append(_command("error", f"{where}: not the same", "\n".join(counts)))
+    return commands
+
+
+def _command(kind: str, title: str, message: str) -> str:
+    """An annotation as a workflow command, escaped the way GitHub's runner reads it back."""
+
+    def data(text: str) -> str:
+        return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+    if len(message) > 4000:  # the runner drops a message longer than 4,096 characters
+        message = message[:3999] + "…"
+    title = data(title).replace(":", "%3A").replace(",", "%2C")
+    return f"::{kind} title={title}::{data(message)}"
 
 
 def main() -> int:
