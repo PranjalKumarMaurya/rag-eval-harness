@@ -18,6 +18,12 @@ from rag_eval.parsing import (
     render_report,
     write_pages,
 )
+from rag_eval.recipes import (
+    read_recipes,
+    rebuild_answers,
+    updated_recipes,
+    write_recipes,
+)
 from rag_eval.vision import (
     ManifestError,
     VisionCache,
@@ -54,6 +60,7 @@ def main() -> int:
     ledger = Ledger(root / "runs")
     cache = VisionCache(root / "data" / "vision_cache.jsonl")  # local only: it holds RBI's text
     manifest_path = root / "data" / "vision_manifest.json"
+    recipes_path = root / "data" / "vision_recipes.jsonl"
     overrides = read_overrides(root / "data" / "guard_overrides.json")
     damage_path = root / "docs" / "results" / "m2-guard-damage.md"
 
@@ -82,7 +89,15 @@ def main() -> int:
             "fixed, the others go to vision with corrected letters",
             flush=True,
         )
-        manifest = read_manifest(manifest_path)
+        manifest, recipes = read_manifest(manifest_path), read_recipes(recipes_path)
+        rebuilt, failed = rebuild_answers(parsed, recipes, manifest)
+        for answer in rebuilt:
+            cache.lend(answer)
+        print(
+            f"Recipes: {len(rebuilt)} answers rebuilt and equal to the manifest, "
+            f"{len(failed)} not{': ' + ', '.join(failed) if failed else ''}",
+            flush=True,
+        )
         if not args.update_manifest:
             check_cache(parsed, cache, manifest, load_pdf, overrides)
         cost = estimate(parsed, cache, load_pdf, overrides)
@@ -106,6 +121,7 @@ def main() -> int:
     records = [record for document in result.documents for record in document.records]
     sha256 = write_pages(records, pages_path)
     write_manifest(updated_manifest(parsed, result, manifest), manifest_path)
+    write_recipes(updated_recipes(parsed, result, recipes), recipes_path)
     damage_test = damage_path.read_text(encoding="utf-8").strip() if damage_path.exists() else ""
     repair_section = render_repair_section(
         after_text, glyph_pages, result, ledger, overrides, damage_test

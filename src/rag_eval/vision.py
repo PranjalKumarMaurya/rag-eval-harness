@@ -51,6 +51,7 @@ SONNET = "claude-sonnet-5-5"
 EFFORT = "medium"
 MAX_OUTPUT_TOKENS = 16_000  # thinking plus the page; the budget guard assumes all of it is used
 MAX_IMAGE_TOKENS = 4_784  # the API shrinks a larger image to this; A4 passes it at 200 dpi
+RECIPE_RUN = "recipe"  # the run id of an answer rebuilt by recipes.py, which cost nothing
 MAX_ERRORS_IN_A_ROW = 3  # then stop calling: the key, the credit or the service is the problem
 
 SYSTEM = """\
@@ -221,6 +222,10 @@ class VisionCache:
     def entries(self) -> list[CacheEntry]:
         """-> every cached answer, oldest first."""
         return list(self._entries.values())
+
+    def lend(self, entry: CacheEntry) -> None:
+        """Use an answer in this run only. A stored answer with the same key wins."""
+        self._entries.setdefault(entry.key, entry)
 
     def add(self, entry: CacheEntry) -> None:
         """Remember an answer and append it to the file at once, so a crash loses none."""
@@ -613,8 +618,11 @@ def _spend(entries: list[CacheEntry], ledger: Ledger) -> str:
     The figures cover whole runs, read from the ledger by the run ids in the cache. So a rerun that
     makes no call reports the same cost as the run that paid.
     """
+    rebuilt = sum(entry.run_id == RECIPE_RUN for entry in entries)
+    note = f"{rebuilt} answers were rebuilt from `data/vision_recipes.jsonl` without a call."
+    entries = [entry for entry in entries if entry.run_id != RECIPE_RUN]
     if not entries:
-        return "No vision answer was used, so there was no API cost."
+        return note if rebuilt else "No vision answer was used, so there was no API cost."
     run_ids = sorted({entry.run_id for entry in entries})
     runs = [ledger.run_records(run_id) for run_id in run_ids]
     if all(runs):
@@ -633,7 +641,8 @@ def _spend(entries: list[CacheEntry], ledger: Ledger) -> str:
             ]
         ],
     )
-    return f"API calls of the runs that gave these answers, from {source}:\n\n{table}"
+    text = f"API calls of the runs that gave these answers, from {source}:\n\n{table}"
+    return f"{text}\n\n{note}" if rebuilt else text
 
 
 def _verdicts(result: VisionResult) -> str:

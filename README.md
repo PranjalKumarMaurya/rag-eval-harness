@@ -118,12 +118,20 @@ itself is wrong.
 
 Paid answers are stored in `data/vision_cache.jsonl`, so a rerun on the same PDFs makes no API call
 and needs no key. That file is converted RBI text, so Git ignores it (see [License](#license)). The
-repository commits `data/vision_manifest.json` instead: the page, PDF checksum, model, prompt version
-and guard version of each accepted answer, and the SHA-256 of its text.
+repository commits two files instead:
 
-- With a cache, the answers must match the manifest. If they don't, the run stops before any call.
-- Without a cache, the run asks the models again and lists the new answers in the manifest. A model
-  does not always give the same answer, so the pages may differ from the committed report.
+- `data/vision_manifest.json`: the page, PDF checksum, model, prompt version and guard version of
+  each accepted answer, and the SHA-256 of its text.
+- `data/vision_recipes.jsonl`: how to rebuild each accepted answer from the parser's own text. A
+  recipe keeps ranges of that text and adds only what the parser got wrong, mostly formulas written
+  as LaTeX (about 11% of the answers' text).
+
+With a cache, the answers must match the manifest; if they don't, the run stops before any call.
+Without one, as on a fresh clone, the run rebuilds each answer from its recipe and keeps it only if
+its SHA-256 is the one in the manifest. So a clone gets the same pages as we do, with no key and no
+API call. A page whose answer can't be rebuilt, for example because the parser gives other text on
+another computer, is treated like any other damaged page: it goes to the models, or without a key it
+is flagged.
 
 Only pages without an accepted answer need keys:
 
@@ -150,9 +158,11 @@ CI runs the same checks on every pull request and on every push to `main` (job `
   - `glyph_repair.py`: parses a damaged page again with the right formula letters
   - `guard.py`: checks a model's answer to a page against the PDF
   - `vision.py`: rereads pages with damaged formulas with a vision model, and keeps the answers
+  - `recipes.py`: rebuilds an accepted answer from the parser's text and a small recipe
   - `llm/`: the only place that calls paid APIs. It holds the price table, ledger, budget guard and client.
 - `scripts/`: command-line entry points
-- `data/`: corpus sources and manifest, the vision manifest, and gitignored downloads and answers
+- `data/`: corpus sources and manifest, the vision manifest and recipes, and gitignored downloads and
+  answers
 - `experiments/`: scripts behind a decision or a results table, such as the guard's damage test
 - `tests/`: mirrors `src/`
 - `runs/` (gitignored): per-run call logs and the spend ledger
@@ -172,5 +182,6 @@ RBI's [website policy](https://www.rbi.org.in/Scripts/Disclaimer.aspx) (checked 
 its material "may be reproduced accurately and without modification", "subject to appropriate
 acknowledgement of the RBI as the source". The parsed pages and the vision answers are converted text:
 Markdown, with formulas rewritten as LaTeX. They are not copies without modification, so they stay on
-your machine and only their hashes are committed. The reports in `docs/` quote short passages to show
+your machine. The repo commits their hashes, and recipes that hold only the short pieces the parser
+got wrong, mostly formulas. The reports in `docs/` quote short passages to show
 what the parser got right or wrong.
