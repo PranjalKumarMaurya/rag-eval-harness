@@ -20,10 +20,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Secrets and generated data (converted RBI text, run logs) never go into Git. git ls-files lists what
       # Git tracks, so a file forced past .gitignore with `git add -f` is caught too. Env variants such as
-      # .env.local count; only the key-free .env.example may be tracked.
+      # .env.local count, in any folder (`**/` also matches no folder). Only the key-free .env.example at
+      # the top may be tracked; an example env file in a subfolder fails too.
       - name: Nothing tracked that must stay out of Git
         run: |
-          tracked=$(git ls-files -- .env '.env.*' ':(exclude).env.example' \
+          tracked=$(git ls-files -- .env '.env.*' ':(glob)**/.env' ':(glob)**/.env.*' \
+            ':(exclude).env.example' \
             data/parsed/ data/pages.jsonl data/vision_cache.jsonl runs/)
           if [ -n "$tracked" ]; then
             while IFS= read -r file; do
@@ -31,7 +33,7 @@ jobs:
             done <<< "$tracked"
             exit 1
           fi
-          echo "Not tracked: .env, .env.* (but .env.example), data/parsed/, data/pages.jsonl, data/vision_cache.jsonl, runs/"
+          echo "Not tracked: .env and .env.* in any folder (but .env.example), data/parsed/, data/pages.jsonl, data/vision_cache.jsonl, runs/"
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
           enable-cache: true
