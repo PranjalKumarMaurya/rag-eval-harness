@@ -42,7 +42,8 @@ uv run python scripts/reproduce.py
 - It needs no API key. If a page still needs a model on your computer, the script shows the
   estimated cost and asks for a key and a spending limit. It checks the key for free first, asks
   again if it is wrong, and never shows or saves it. Press Enter at the key question to skip.
-- Parsing takes most of the time: about 25 minutes on our laptop.
+- Parsing takes most of the time. It uses one process per CPU core: on GitHub's 3- and 4-core
+  machines the whole run takes about 6 minutes.
 
 If a result is different: when a library version differs, run `uv sync --locked` and try again.
 When only some pages differ, the layout model may round differently on your processor. Please open
@@ -199,8 +200,8 @@ as the running "Reserve Bank of India (…) Directions" header and the page numb
 with under 50 characters is flagged `low_text` and kept. The command writes
 `data/parsed/pages.jsonl`, which Git ignores, and the committed report
 [`docs/results/m2-parse-report.md`](docs/results/m2-parse-report.md), and prints the JSONL's
-SHA-256. A rerun on the same PDFs gives the same bytes. The full corpus takes about 25 minutes
-on a laptop CPU.
+SHA-256. A rerun on the same PDFs gives the same bytes. It parses the documents in one process
+per CPU core (`--workers N` to choose); the pages are the same with any number of processes.
 
 ### Formula repair
 
