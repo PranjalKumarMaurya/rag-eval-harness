@@ -75,7 +75,7 @@ def make_document(*kinds: str) -> tuple[Document, bytes]:
         bytes=len(content),
         retrieved_on=date(2026, 12, 15),
         updated_as_on=None,
-        license="RBI public document; not redistributed",
+        license="RBI public document; unmodified copy in data/raw; © Reserve Bank of India",
     )
     return document, content
 

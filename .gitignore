@@ -3,8 +3,11 @@
 .env.*
 !.env.example
 
-# --- corpus and generated data (rebuilt by scripts; see data/manifest.csv) ---
-data/raw/
+# --- corpus and generated data (see data/manifest.csv) ---
+# The RBI PDFs are committed: exact copies, credited in data/raw/NOTICE.md.
+data/raw/*
+!data/raw/*.pdf
+!data/raw/NOTICE.md
 data/parsed/
 data/index/
 runs/

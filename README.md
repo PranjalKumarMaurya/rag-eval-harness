@@ -31,12 +31,12 @@ uv run python scripts/reproduce.py
 |---|---|---|
 | Look at this computer | Start | Reads the versions of Python and of the parsing libraries |
 | Check the code | M0 | Runs the style check and all unit tests |
-| Get the documents | M1 | Gets the 37 RBI PDFs and checks each one's SHA-256 |
+| Check the documents | M1 | Checks the 37 RBI PDFs in the repo, and can compare them with RBI's site |
 | Turn the PDFs into text, and repair damaged pages | M2 | Parses 2,641 pages and repairs the damaged ones |
 | Compare every page | M2 | Compares a fingerprint of every page, so one changed character shows |
 
-- The script says what it is doing at each point, and waits for Enter only at the start and
-  before anything would be paid.
+- The script says what it is doing at each point. It waits for Enter only at the start, before it
+  contacts RBI's site, and before anything would be paid.
 - Each result is marked `same` or `different` next to the build computer's, and a summary ends the
   run. Everything shown is also saved under `runs/reproduce/`.
 - It needs no API key. If a page still needs a model on your computer, the script shows the
@@ -109,49 +109,76 @@ uv run --env-file .env <command>
 
 ## Corpus
 
-The corpus is 37 RBI Master Directions for commercial banks, kept as the PDFs RBI publishes.
+The corpus is 37 RBI Master Directions for commercial banks. The repo keeps an exact copy of each
+PDF, as RBI publishes it, in [`data/raw/`](data/raw/NOTICE.md), so a clone has everything it needs.
 [`data/sources.txt`](data/sources.txt) lists their RBI page IDs. For each one,
 [`data/manifest.csv`](data/manifest.csv) records the title, public page, PDF URL, SHA-256 hash,
 size, retrieval date, and the "Updated as on" date from the title, when RBI gives one.
 
-From the repo root, download and verify the PDFs:
+From the repo root, verify the PDFs against the manifest:
 
 ```sh
 uv run python scripts/download_corpus.py
 ```
 
-The downloader requires no API keys. It saves the PDFs under `data/raw/`, which Git ignores, and
-waits at least 1.5 s between requests. A rerun verifies existing files locally and fetches only
-missing ones. A checksum mismatch stops the command. If the error names a local file, inspect it
-and remove it before retrying.
+It needs no API key. It downloads a PDF from RBI only if one is missing, waiting at least 1.5 s
+between requests. A checksum mismatch stops it; `git checkout -- data/raw` brings back the repo's
+copies.
 
-RBI's PDF server (`rbidocs.rbi.org.in`) may answer scripts with a "verify you are human" page
-instead of the file. The downloader detects this and stops. In that case, save the PDFs from a
-browser into a folder of your own, outside the repo, and import them:
+### Updating to RBI's latest versions
 
-```sh
-uv run python scripts/lock_corpus.py --pdf-dir ~/Downloads/rbi-master-directions
-```
-
-The command fetches only the 37 RBI pages. It lists the URL and file name of every PDF missing
-from the folder. Once all are present, it checks each file against the manifest checksum, refuses
-any that changed, and copies them into `data/raw/`.
-
-### Locking a new version
-
-RBI edits a direction's PDF in place when it amends the direction, so a fresh download can stop
-matching the manifest. To rebuild the manifest from `data/sources.txt`:
+RBI amends a direction by publishing a new PDF, or by editing the PDF in place. We move this repo to
+the new versions when RBI publishes them, and you can do the same in your own clone. To see whether
+anything changed since the repo's copies were taken (this writes nothing):
 
 ```sh
-uv run python scripts/lock_corpus.py            # stops if any PDF changed since the last lock
-uv run python scripts/lock_corpus.py --refresh  # accepts changed PDFs
+uv run python scripts/check_rbi.py
 ```
 
-Add `--pdf-dir <folder>` to either command to read browser-saved PDFs instead of downloading them.
-The lock script reads each direction's page, takes the PDF the page links as the direction itself,
-and checks that the file is a PDF. Without `--refresh`, a changed PDF stops the run and leaves both
-the manifest and `data/raw/` unchanged. After a refresh, review the diff of `data/manifest.csv` and
-commit it.
+RBI's PDF server usually answers scripts with a "verify you are human" page. So the check compares
+what each direction's page says: the PDF it links and its "Updated as on" date. It can't see an edit
+that keeps both. To move to the new versions:
+
+1. Save each changed PDF from a browser into a folder outside the repo, under the file name in its
+   link. Step 2 lists the link of any PDF it still needs.
+2. Lock them. This reads every direction's page, takes the PDFs you saved, keeps the repo's copy of
+   every direction whose link hasn't changed, and rewrites `data/manifest.csv` and `data/raw/`:
+
+   ```sh
+   uv run python scripts/lock_corpus.py --pdf-dir ~/Downloads/rbi --refresh
+   ```
+
+   Without `--refresh`, a changed PDF stops the lock and nothing is written. Without `--pdf-dir`,
+   the lock downloads every PDF itself, which RBI's server usually refuses. Review
+   `git diff data/manifest.csv` before going on.
+3. Parse again. Pages of the changed directions that need a model print a cost estimate first, and
+   need keys (see [Setup](#setup)):
+
+   ```sh
+   uv run --env-file .env python scripts/parse_corpus.py
+   ```
+
+4. Run `uv run python scripts/reproduce.py`. The changed directions now show as `different` from the
+   old results, as expected. Run it again with `--record` to make these the results to compare with.
+5. Commit the PDFs, the manifests, the recipes, the report and the baseline together.
+
+#### Or with Claude Code
+
+Start Claude Code in the repo folder (see [Reproduce our results](#reproduce-our-results)) and
+paste:
+
+```text
+Update this repo to RBI's latest Master Directions. Follow "Updating to RBI's latest versions" in
+README.md step by step, and tell me what you find at each step. Run
+`uv run python scripts/check_rbi.py`; if nothing changed, stop there. For each changed direction,
+get its new PDF into a folder outside the repo: if you can control a browser, download it there;
+if not, give me the links to save, and wait. After the lock, show me `git diff data/manifest.csv`.
+Parsing may make paid calls: never read .env or my keys; give me the command to run myself, and
+wait. Don't commit or push until I ask.
+```
+
+Whenever a step needs your API key or your answers, Claude stops and gives you the command. Run it
+in a second terminal, then tell Claude it has finished.
 
 ## Parsing
 
@@ -230,7 +257,7 @@ CI runs the same checks on every pull request and on every push to `main` (job `
 
 - `src/rag_eval/`: package code
   - `config.py`: settings from env vars
-  - `corpus.py`: corpus locking, manifest validation, and PDF downloads
+  - `corpus.py`: corpus locking, manifest validation, PDF downloads, and the check for newer versions
   - `parsing.py`: PDF pages to cleaned and repaired Markdown records, plus the parse report
   - `glyphs.py`: the letters a page really draws, read by glyph id
   - `glyph_repair.py`: parses a damaged page again with the right formula letters
@@ -240,8 +267,8 @@ CI runs the same checks on every pull request and on every push to `main` (job `
   - `reproduce.py`: compares a run's results with those of the build computer
   - `llm/`: the only place that calls paid APIs. It holds the price table, ledger, budget guard and client.
 - `scripts/`: command-line entry points
-- `data/`: corpus sources and manifest, the vision manifest and recipes, the reproduce baseline, and
-  gitignored downloads and answers
+- `data/`: corpus sources and manifest, the RBI PDFs (`raw/`), the vision manifest and recipes, the
+  reproduce baseline, and the gitignored parsed pages and answers
 - `experiments/`: scripts behind a decision or a results table, such as the guard's damage test
 - `tests/`: mirrors `src/`
 - `runs/` (gitignored): per-run call logs and the spend ledger
@@ -252,10 +279,11 @@ CI runs the same checks on every pull request and on every push to `main` (job `
 Project code is MIT licensed. [Project license](LICENSE)
 
 The corpus documents are published by the Reserve Bank of India on
-[rbi.org.in](https://www.rbi.org.in/). Text © Reserve Bank of India. This repository does not
-redistribute the documents. It commits only each document's public page, PDF URL, and checksum, and
-the scripts download the PDFs from RBI's site. The links in `data/manifest.csv` point to RBI's public
-pages and PDFs.
+[rbi.org.in](https://www.rbi.org.in/). Source: Reserve Bank of India. © Reserve Bank of India. The
+repo keeps exact, unmodified copies of the 37 PDFs in `data/raw/`, so that anyone can repeat the
+results. [`data/raw/NOTICE.md`](data/raw/NOTICE.md) and `data/manifest.csv` credit each one with its
+title, its page on RBI's site and its original link; those links point to RBI's public pages and
+PDFs. We update the copies when RBI publishes new versions, and will remove them if RBI asks.
 
 RBI's [website policy](https://www.rbi.org.in/Scripts/Disclaimer.aspx) (checked 2026-12-15) says that
 its material "may be reproduced accurately and without modification", "subject to appropriate

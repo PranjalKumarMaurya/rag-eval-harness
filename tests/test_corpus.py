@@ -14,6 +14,8 @@ from rag_eval.corpus import (
     DirectionPage,
     Document,
     PoliteFetcher,
+    RbiCheck,
+    check_rbi,
     download_corpus,
     load_manifest,
     lock_corpus,
@@ -32,7 +34,7 @@ COLUMNS = [
     "updated_as_on",
     "license",
 ]
-LICENSE = "RBI public document; not redistributed"
+LICENSE = "RBI public document; unmodified copy in data/raw; © Reserve Bank of India"
 TODAY = date(2026, 12, 10)
 
 # The fixture page links its main PDF, two annex PDFs and a site-footer PDF.
@@ -135,7 +137,9 @@ def test_lock_writes_manifest_rows_and_pdfs_that_download_verifies(tmp_path, sou
     manifest = tmp_path / "manifest.csv"
     lines = manifest.read_text(encoding="utf-8").splitlines()
     assert lines[0] == ",".join(COLUMNS)
-    assert lines[2].endswith(",2026-12-10,,RBI public document; not redistributed")
+    assert lines[2].endswith(
+        ",2026-12-10,,RBI public document; unmodified copy in data/raw; © Reserve Bank of India"
+    )
     assert load_manifest(manifest) == [
         Document(
             document_id="rbi-10001",
@@ -320,6 +324,28 @@ def test_missing_saved_pdfs_are_listed_with_urls_and_nothing_is_written(tmp_path
     ]
     assert not (tmp_path / "manifest.csv").exists()
     assert not (tmp_path / "raw").exists()
+
+
+def test_after_an_rbi_update_only_the_changed_pdf_needs_saving(tmp_path, sources):
+    lock(tmp_path, two_document_web())
+    second = (tmp_path / "manifest.csv").read_text(encoding="utf-8").splitlines()[2]
+    new_pdf = b"%PDF-1.7\n% amended direction\n%%EOF\n"
+    web = pages_only_web()
+    web.responses[page_url("10001")] = (
+        PAGE.replace("900MD", "950MD").replace("October 19, 2026", "January 5, 2027").encode()
+    )
+    pdf_dir = tmp_path / "saved"
+    pdf_dir.mkdir()
+    (pdf_dir / "950MD.PDF").write_bytes(new_pdf)  # only the new version was saved
+
+    assert lock(tmp_path, web, pdf_dir=pdf_dir, refresh=True, today=date(2027, 1, 6)) == [
+        f"Locked rbi-10001 (refreshed, {len(new_pdf):,} bytes)",
+        f"Locked rbi-10002 (unchanged, {len(SECOND_BYTES):,} bytes)",
+    ]
+    assert (tmp_path / "raw" / "rbi-10001.pdf").read_bytes() == new_pdf
+    rows = (tmp_path / "manifest.csv").read_text(encoding="utf-8").splitlines()
+    assert "950MD.PDF" in rows[1] and "2027-01-05" in rows[1]
+    assert rows[2] == second  # the untouched direction keeps its row, dates included
 
 
 def test_saved_file_that_is_not_a_pdf_is_rejected(tmp_path, sources):
@@ -574,3 +600,63 @@ def test_committed_manifest_matches_sources():
     assert len(page_ids) == 37
     assert [document.document_id for document in documents] == [f"rbi-{i}" for i in page_ids]
     assert all(document.license == LICENSE for document in documents)
+
+
+# --- checking RBI for newer versions ----------------------------------------------------------
+
+
+def test_rbi_check_finds_a_changed_pdf_and_writes_nothing(tmp_path, sources):
+    web = two_document_web()
+    lock(tmp_path, web)
+    manifest = (tmp_path / "manifest.csv").read_bytes()
+    assert list(check_rbi(tmp_path / "manifest.csv", fetch=web)) == [
+        RbiCheck("rbi-10001", "same"),
+        RbiCheck("rbi-10002", "same"),
+    ]
+    web.responses[MAIN_PDF] = PDF + b"% amended in place\n"
+    assert next(check_rbi(tmp_path / "manifest.csv", fetch=web)) == RbiCheck(
+        "rbi-10001", "changed", "RBI changed the PDF in place"
+    )
+    assert (tmp_path / "manifest.csv").read_bytes() == manifest
+    assert (tmp_path / "raw" / "rbi-10001.pdf").read_bytes() == PDF
+
+
+def test_rbi_check_reads_a_new_date_or_link_from_the_page(tmp_path, sources):
+    web = two_document_web()
+    lock(tmp_path, web)
+    moved = "https://rbidocs.rbi.org.in/rdocs/notification/PDFs/950MD.PDF"
+    web.responses[page_url("10001")] = (
+        PAGE.replace("900MD", "950MD").replace("October 19, 2026", "January 5, 2027").encode()
+    )
+    web.requests.clear()
+    assert next(check_rbi(tmp_path / "manifest.csv", fetch=web)) == RbiCheck(
+        "rbi-10001",
+        "changed",
+        "its page now links another PDF; now updated as on 2027-01-05 (ours: 2026-10-19)",
+    )
+    assert moved not in web.requests  # the page is enough
+
+
+def test_when_rbi_refuses_pdfs_the_pages_are_still_compared(tmp_path, sources):
+    web = two_document_web()
+    lock(tmp_path, web)
+    web.requests.clear()
+    web.responses[MAIN_PDF] = b"<!DOCTYPE html>Please verify you are human"
+    checks = list(check_rbi(tmp_path / "manifest.csv", fetch=web))
+    assert [check.status for check in checks] == ["same_page", "same_page"]
+    assert SECOND_PDF not in web.requests  # after one refusal, no more PDFs are asked for
+
+
+def test_a_page_that_cannot_be_read_stops_the_check(tmp_path, sources):
+    web = two_document_web()
+    lock(tmp_path, web)
+    web.requests.clear()
+
+    def refusing(url):
+        if url == page_url("10001"):
+            raise OSError("connection refused")
+        return web(url)
+
+    [check] = check_rbi(tmp_path / "manifest.csv", fetch=refusing)
+    assert check.status == "unreachable" and "connection refused" in check.detail
+    assert page_url("10002") not in web.requests

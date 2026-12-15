@@ -297,3 +297,47 @@ def test_enter_goes_on_s_skips_and_anything_else_asks_again(script):
     assert "Press Enter, or type s" in run.console.export_text()
     assert make_run(script, answers=[""]).confirm("Repair?")
     assert make_run(script, answers=None).confirm("Ready?", skip="")  # no terminal: go on
+
+
+# --- the documents ---------------------------------------------------------------------------
+
+
+def test_a_pdf_changed_by_rbi_is_reported_and_the_repo_copy_is_used(script, monkeypatch):
+    commands = []
+
+    def lines(*command, secrets=None):
+        commands.append(command[0])
+        if command[0] == "scripts/download_corpus.py":
+            return iter(["Verified rbi-1 (skipped download)", "Verified rbi-2 (skipped download)"])
+        return iter(
+            [
+                "Same rbi-1",
+                "Changed rbi-2: RBI's PDF differs from ours, now updated as on 2027-01-05",
+                "RBI check: 1 same, 1 changed, 0 not checked",
+            ]
+        )
+
+    monkeypatch.setattr(script, "command_lines", lines)
+    run = make_run(script, {"corpus": {"verified": 2}}, answers=[""])
+    assert script.corpus(run) == {"verified": 2, "rbi_same": 1, "rbi_changed": 1}
+    text = " ".join(run.console.export_text().split())
+    assert "rbi-2: RBI has changed this PDF since we built the results" in text
+    assert "This run uses the repo's copy" in text
+    # Skipped: RBI is not contacted at all.
+    commands.clear()
+    assert script.corpus(make_run(script, answers=["s"])) == {"verified": 2}
+    assert commands == ["scripts/download_corpus.py"]
+
+
+def test_an_unreachable_rbi_does_not_stop_the_run(script, monkeypatch):
+    def lines(*command, secrets=None):
+        if command[0] == "scripts/download_corpus.py":
+            return iter(["Verified rbi-1 (skipped download)"])
+        return iter(
+            ["Unreachable rbi-1: rbi-1: page is not a PDF. RBI may have served its bot check."]
+        )
+
+    monkeypatch.setattr(script, "command_lines", lines)
+    run = make_run(script, answers=[""])
+    assert script.corpus(run)["rbi_same"] == 0
+    assert "Could not check RBI's site" in run.console.export_text()

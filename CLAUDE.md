@@ -18,6 +18,11 @@ Built module by module; the owner designs each module and must be able to explai
 6. **Explain.** After each change, say in plain words what it does and why, and name the
    alternative you didn't take.
 7. **Public repo.** Nothing from any employer's codebase, data or prompts.
+8. **RBI documents.** The PDFs in `data/raw/` are exact copies of RBI's: never edit them, and change
+   them only through `scripts/lock_corpus.py --refresh` when RBI publishes a new version. Credit RBI
+   wherever they are described (`data/raw/NOTICE.md`, the manifest, the README). Never commit
+   converted RBI text (parsed pages, vision answers); recipes hold only the parser's corrections.
+   If RBI asks for removal, remove them.
 
 ## Stack
 <!-- Fixed for the whole project. Change only by an explicit decision logged in projects.md. -->
@@ -41,7 +46,8 @@ Built module by module; the owner designs each module and must be able to explai
 - `src/rag_eval/llm/` the only place that imports provider SDKs (the budget-checked client)
 - `tests/` mirrors `src/`: `tests/test_<module>.py`
 - `scripts/` command-line entry points (download corpus, build index, run eval)
-- `data/` corpus manifest committed; downloaded and generated data gitignored
+- `data/` corpus manifest and the RBI PDFs (`data/raw/`) committed; parsed pages, vision answers and
+  other generated data gitignored
 - `runs/` per-run logs and the spend ledger (gitignored); final results tables go in `docs/results/`
 - `docs/sessions/` session reports · `docs/specs/` module specs
 

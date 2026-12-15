@@ -63,7 +63,7 @@ def manifest_document(document_id: str, content: bytes) -> Document:
         bytes=len(content),
         retrieved_on=date(2026, 12, 11),
         updated_as_on=None,
-        license="RBI public document; not redistributed",
+        license="RBI public document; unmodified copy in data/raw; © Reserve Bank of India",
     )
 
 

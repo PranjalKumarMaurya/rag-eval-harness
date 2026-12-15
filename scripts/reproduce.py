@@ -305,9 +305,9 @@ def code_checks(run: Run) -> dict[str, Value]:
 
 
 def corpus(run: Run) -> dict[str, Value]:
-    """Download the PDFs, or verify those that are there."""
-    run.say("Downloading from RBI's site, with a pause between files to be polite to the server.")
-    run.say("Each file is kept only if its SHA-256 is the one in data/manifest.csv.")
+    """Verify the PDFs that come with the repo, then offer to compare them with RBI's site."""
+    run.say("The PDFs come with the repo in data/raw/: exact copies, as RBI publishes them.")
+    run.say("Each one is used only if its SHA-256 is the one in data/manifest.csv.")
     verified = downloaded = 0
     total = run.built.get("corpus", {}).get("verified", 37)
     try:
@@ -319,14 +319,62 @@ def corpus(run: Run) -> dict[str, Value]:
                 progress.update(task, completed=verified, description=escape(line))
     except StepFailed as error:
         raise StepFailed(
-            f"{error}\n\nIf RBI's server asked to verify that you are human, save the PDFs from a "
-            "browser into a folder and run:\n"
-            "  uv run python scripts/lock_corpus.py --pdf-dir <that folder>\n"
-            "If a checksum differs, RBI has changed that PDF since we built this. Then the old "
-            "result can't be repeated from the new file."
+            f"{error}\n\nA PDF in data/raw/ is not the one the results were built from. Get the"
+            " repo's copy back with:\n  git checkout -- data/raw"
         ) from None
-    run.say(f"{downloaded} downloaded now, {verified - downloaded} were here already.")
-    return {"verified": verified}
+    run.say(
+        f"{verified - downloaded} PDFs checked in the repo"
+        + (f", {downloaded} missing ones downloaded from RBI." if downloaded else ".")
+    )
+    facts: dict[str, Value] = {"verified": verified}
+    if run.confirm(
+        "Check RBI's site for newer versions? It reads each page and PDF, about 2 minutes."
+    ):
+        facts |= compare_with_rbi(run, total)
+    return facts
+
+
+def compare_with_rbi(run: Run, total: int) -> dict[str, Value]:
+    """Compare the repo's PDFs with RBI's current ones -> counts. Never stops the run."""
+    same = by_page = changed = 0
+    try:
+        with run.progress() as progress:
+            task = progress.add_task("RBI", total=total, unit="PDFs")
+            for line in command_lines("scripts/check_rbi.py"):
+                status, _, rest = line.partition(" ")
+                document_id, _, detail = rest.partition(": ")
+                if status == "Same":
+                    same += 1
+                elif status == "Same-page":
+                    by_page += 1
+                elif status == "Changed":
+                    changed += 1
+                    run.say(
+                        f"[yellow]⚠ {document_id}: RBI has changed this PDF since we built the"
+                        f" results ({escape(detail)}).[/] This run uses the repo's copy, the one"
+                        " the results were built from."
+                    )
+                elif status == "Unreachable":
+                    run.say(
+                        f"[yellow]⚠ Could not check RBI's site:[/] {escape(detail)} This run uses"
+                        " the repo's copies, so nothing else changes."
+                    )
+                progress.update(task, completed=same + by_page + changed)
+    except StepFailed as error:
+        run.say(f"[yellow]⚠ The check stopped:[/] {escape(str(error))}")
+    if changed:
+        run.say(
+            "The project moves to RBI's new versions in an update. Until then, every result here"
+            " is built on the repo's copies, so it can still be the same as ours."
+        )
+    elif same + by_page == total:
+        run.say(f"[green]✓ RBI still publishes the same {total} directions.[/]")
+    if by_page:
+        run.say(
+            f"RBI's server did not let a script read the PDFs, so {by_page} were compared by their"
+            " page only: the PDF it links and its 'Updated as on' date."
+        )
+    return {"rbi_same": same + by_page, "rbi_changed": changed}
 
 
 COMMENTS = (
@@ -455,10 +503,15 @@ STEPS = (
     Step(
         "corpus",
         "M1 · corpus",
-        "Get the documents",
-        "Fetches 37 RBI Master Directions as PDFs, and checks each one's SHA-256.",
+        "Check the documents",
+        "Checks the 37 RBI Master Directions that come with the repo, and can compare them with "
+        "RBI's site.",
         "The same results are only possible from exactly the same files.",
-        (Fact("verified", "PDFs with the right checksum"),),
+        (
+            Fact("verified", "PDFs with the right checksum"),
+            Fact("rbi_same", "the same on RBI's site today", must_match=False),
+            Fact("rbi_changed", "changed by RBI since", must_match=False),
+        ),
         corpus,
     ),
     Step(
@@ -563,7 +616,10 @@ def welcome(run: Run) -> None:
         with manifest.open(encoding="utf-8", newline="") as file:
             pdfs = list(csv.DictReader(file))
         megabytes = sum(int(row["bytes"]) for row in pdfs) / 1e6
-        run.say(f"It downloads {len(pdfs)} PDFs ({megabytes:.0f} MB) from rbi.org.in if needed.")
+        run.say(
+            f"It uses the {len(pdfs)} RBI PDFs ({megabytes:.0f} MB) that come with the repo, and"
+            " asks before it contacts RBI's site."
+        )
     if seconds:
         run.say(f"On the build computer it took {duration(sum(seconds.values()))} in all.")
     run.say("Nothing is paid without asking you first. Ctrl+C stops the run at any time.")
