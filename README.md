@@ -257,8 +257,10 @@ make check   # ruff check + ruff format --check + pyright + pytest (tests cannot
 ```
 
 CI runs the same checks on every pull request and on every push to `main` or a module branch (job
-`lint-and-test`). The `Reproduce` workflow then runs `scripts/reproduce.py --no-rbi-check` on fresh
-Linux, Windows and macOS machines and compares every result with `data/reproduce_baseline.json`.
+`lint-and-test`), and also measures test coverage: the log lists the lines no test runs, and the total
+appears as a notice on the run's page. There is no minimum yet. The `Reproduce` workflow then runs
+`scripts/reproduce.py --no-rbi-check` on fresh Linux, Windows and macOS machines and compares every
+result with `data/reproduce_baseline.json`.
 Both are free for a public repository and need no API key. The heavy runs happen there; run
 `make check` locally before every commit.
 

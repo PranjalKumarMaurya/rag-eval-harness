@@ -42,4 +42,8 @@ jobs:
       - run: uv run ruff format --check .
       # Type checks on src/ (settings in pyproject.toml).
       - run: uv run pyright
-      - run: uv run pytest -q
+      # Coverage of src/rag_eval: the report names the lines no test runs. There is no floor yet.
+      - run: uv run pytest -q --cov=rag_eval --cov-report=term-missing
+      # The log needs a login to read, but an annotation is public, so the total is written as one.
+      - name: Coverage total
+        run: echo "::notice title=Coverage::$(uv run coverage report --format=total)%25 of src/rag_eval's lines run in the tests"
