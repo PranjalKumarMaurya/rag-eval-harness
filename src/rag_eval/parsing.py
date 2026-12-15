@@ -25,7 +25,7 @@ _PAGE_NUMBER = re.compile(r"(?:-\s+)?\d{1,4}")  # "29", or "- 29" when parsed as
 _BLANK_RUN = re.compile(r"\n(?:[ \t]*\n){2,}")  # three or more line breaks, spaces between
 
 # How far up the repair ladder a page went. "flagged": still damaged, nothing better was accepted.
-Repair = Literal["none", "lines", "page", "vision", "flagged"]
+Repair = Literal["none", "lines", "page", "glyphs", "vision", "flagged"]
 
 GLUED_HEADER_MIN_CHARS = 30  # a shorter repeated line is too likely to start a real sentence
 
@@ -69,6 +69,15 @@ class PageRecord:
     low_text: bool
     repair: Repair
     damage: int  # what damage() still counts in `text`; 0 on a sound page
+
+    @property
+    def pending(self) -> bool:
+        """-> whether no rung has repaired this page yet.
+
+        Damage alone does not say so: the glyph repair can fix every letter of a formula and still
+        leave its fractions in pieces.
+        """
+        return self.damage > 0 or self.repair == "flagged"
 
 
 @dataclass(frozen=True)
@@ -237,6 +246,12 @@ def clean_plain(pages: list[str], cleaning: Cleaning) -> list[str]:
     """
     boilerplate = {normalise(strip_markup(pattern)) for pattern, _ in cleaning.patterns}
     return _remove_lines(pages, boilerplate)[0]
+
+
+def clean_page(text: str, cleaning: Cleaning) -> str:
+    """One page's fresh Markdown and its document's cleaning -> the same boilerplate removed."""
+    boilerplate = {pattern for pattern, _ in cleaning.patterns}
+    return strip_glued_headers(_remove_lines([text], boilerplate)[0][0], boilerplate)[0]
 
 
 def _remove_lines(pages: list[str], boilerplate: set[str]) -> tuple[list[str], Counter[str], int]:

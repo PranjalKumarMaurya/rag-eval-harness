@@ -96,9 +96,18 @@ on a laptop CPU.
 ### Formula repair
 
 In some formulas both the parser and the PDF's own text layer lose symbols or write wrong letters.
-The script finds these pages and repairs them in steps. It first fixes what it can from the PDF's
-text. Pages that are still damaged go to Claude Haiku 5.5 as a page image plus the current
-Markdown. A guard then checks the answer against the PDF. It must have no damaged characters, at
+The script finds these pages and repairs them in steps, the free ones first:
+
+1. **Text repair** replaces damaged lines with the PDF's plain text, where that is sound.
+2. **Glyph repair** corrects the formula font's letters in memory and parses the page again. A page
+   is done here only if it has no stacked formula (fraction, root, sub- or superscript), because the
+   parser pulls those apart.
+3. **Vision** sends the page image and the corrected Markdown to Claude Haiku 5.5.
+
+[`m2-glyph-vs-vision.md`](docs/results/m2-glyph-vs-vision.md) compares this with going straight to
+vision.
+
+A guard then checks the answer against the PDF. It must have no damaged characters, at
 least 98% of the words outside formulas, exactly the numbers and letters on the page, and the numbers
 of each printed row in the same order. The guard reads the page by glyph id (the shape that is
 drawn), because the text layer has many formula letters wrong. A page whose answer is rejected gets a
@@ -138,6 +147,7 @@ CI runs the same checks on every pull request and on every push to `main` (job `
   - `corpus.py`: corpus locking, manifest validation, and PDF downloads
   - `parsing.py`: PDF pages to cleaned and repaired Markdown records, plus the parse report
   - `glyphs.py`: the letters a page really draws, read by glyph id
+  - `glyph_repair.py`: parses a damaged page again with the right formula letters
   - `guard.py`: checks a model's answer to a page against the PDF
   - `vision.py`: rereads pages with damaged formulas with a vision model, and keeps the answers
   - `llm/`: the only place that calls paid APIs. It holds the price table, ledger, budget guard and client.

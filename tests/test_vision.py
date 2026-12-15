@@ -19,6 +19,7 @@ from rag_eval.vision import (
     LADDER,
     MAX_OUTPUT_TOKENS,
     PROMPTS,
+    RETIRED,
     ManifestError,
     VisionCache,
     check_cache,
@@ -31,6 +32,7 @@ from rag_eval.vision import (
     write_manifest,
 )
 
+V1, V2 = "m2-glyph-v1", "m2-glyph-v2"
 PROSE = "The exposure amount after risk mitigation shall be calculated by a bank each quarter."
 DAMAGED = f"{PROSE}\n\n4 5 �"
 GOOD = f"{PROSE}\n\n$$\\frac{{4}}{{5}}$$"
@@ -222,7 +224,7 @@ def test_a_cached_answer_makes_no_call_and_gives_the_same_pages(
     assert len(fake_provider.calls) == calls
 
     parsed, _ = make_parsed([DAMAGED])
-    sections = [render_repair_section([parsed], result, ledger) for result in (first, second)]
+    sections = [render_repair_section([parsed], [], result, ledger) for result in (first, second)]
     assert sections[0] == sections[1]
     assert f"| run-1 | {calls} | {calls * 4_000:,} | {calls * 1_000:,} |" in sections[0]
 
@@ -234,7 +236,7 @@ def test_cache_line_holds_the_key_the_cost_and_the_verdict(cache, make_client, f
     entry = json.loads(cache.path.read_text(encoding="utf-8").splitlines()[0])
     assert (entry["pdf_sha256"], entry["page"]) == (parsed.document.sha256, 1)
     assert entry["model"] == HAIKU
-    assert entry["prompt_version"] == "m2-formula-v1"
+    assert entry["prompt_version"] == V1
     assert (entry["input_tokens"], entry["output_tokens"]) == (4_000, 1_000)
     assert entry["cost_usd"] == pytest.approx(0.0009)  # 4,000 x $0.10 + 1,000 x $0.50 per MTok
     assert entry["accepted"] is False
@@ -270,7 +272,7 @@ def test_manifest_lists_the_accepted_answer_by_hash_and_never_its_text(
             "page": 2,
             "pdf_sha256": parsed.document.sha256,
             "model": HAIKU,
-            "prompt_version": "m2-formula-v1",
+            "prompt_version": V1,
             "guard_version": GUARD_VERSION,
             "answer_sha256": hashlib.sha256(answer.encode("utf-8")).hexdigest(),  # as given
         }
@@ -306,7 +308,6 @@ def test_without_a_cache_nothing_is_checked_and_the_manifest_survives(cache, mak
 
 ACCEPT = TextOutput(GOOD, "end_turn")
 REJECT = TextOutput("The exposure amount.", "end_turn")  # low word recall
-V1, V2 = "m2-formula-v1", "m2-formula-v2"
 
 
 def test_ladder_is_the_agreed_order():
@@ -400,7 +401,7 @@ def test_report_shows_every_attempt_on_a_page_that_climbed(
     fake_provider.answers = [almost, ACCEPT]
     parsed, _ = make_parsed([DAMAGED])
     result, _ = run([DAMAGED], cache, make_client())
-    section = render_repair_section([parsed], result, ledger)
+    section = render_repair_section([parsed], [], result, ledger)
     page = "| rbi-90001 p1 |"
     then = f"{GUARD_VERSION}: word recall 0.938 is below 0.98"
     now = "0.938 | quarter ×1 | no: word recall 0.938 is below 0.98 | no | 0.0009 |"
@@ -442,9 +443,35 @@ def test_old_rejections_are_judged_again_and_the_highest_accepted_answer_wins(
     assert (record.repair, record.text) == ("vision", GOOD)  # Haiku v2, not Sonnet
     assert (result.api_calls, result.cache_hits, fake_provider.calls) == (0, 3, [])
     assert cache.path.read_text(encoding="utf-8") == history
-    section = render_repair_section([parsed], result, ledger)
+    section = render_repair_section([parsed], [], result, ledger)
     assert "3 answers to 1 pages. Accepted when answered: 0." in section
     assert f"{GUARD_VERSION}: 2." in section
+
+
+@pytest.mark.parametrize("step", RETIRED)
+def test_an_answer_to_a_retired_prompt_still_counts(cache, make_client, fake_provider, step):
+    run([DAMAGED], cache, make_client())
+    answer = dataclasses.replace(cache.entries()[0], model=step[0], prompt_version=step[1])
+    old = VisionCache(cache.path.with_name("old.jsonl"))
+    old.add(answer)
+    result, [record] = run([DAMAGED], old, make_client())
+    assert (result.api_calls, result.cache_hits, len(fake_provider.calls)) == (0, 1, 1)
+    assert (record.repair, record.text) == ("vision", GOOD)
+
+    # If the guard refuses it, the page starts the new ladder from its first step.
+    old.add(dataclasses.replace(answer, output="The exposure amount."))
+    result, [record] = run([DAMAGED], old, make_client())
+    assert (result.api_calls, record.repair) == (1, "vision")
+    assert fake_provider.calls[-1][0] == HAIKU
+
+
+def test_a_page_flagged_by_the_glyph_repair_goes_to_vision_without_any_damage(cache, make_client):
+    # Its letters are right, but its fraction is in pieces, which damage() cannot see.
+    parsed, content = make_parsed([PROSE])
+    flagged = dataclasses.replace(parsed.records[0], repair="flagged")
+    parsed = dataclasses.replace(parsed, records=[flagged])
+    result = escalate([parsed], cache, lambda document: content, make_client())
+    assert (result.api_calls, result.documents[0].records[0].text) == (1, GOOD)
 
 
 # --- stopping without crashing ---------------------------------------------------------------
@@ -485,9 +512,7 @@ def test_an_api_error_flags_the_page_and_is_not_cached(cache, make_client, fake_
     fake_provider.answers = [ProviderError("OverloadedError"), TextOutput(GOOD, "end_turn")]
     result, records = run([DAMAGED] * 2, cache, make_client())
     assert [record.repair for record in records] == ["flagged", "vision"]
-    assert result.flagged == [
-        ("rbi-90001", 1, f"{HAIKU} m2-formula-v1: API error: OverloadedError")
-    ]
+    assert result.flagged == [("rbi-90001", 1, f"{HAIKU} {V1}: API error: OverloadedError")]
     _, records = run([DAMAGED] * 2, cache, make_client())  # the next run tries page 1 again
     assert [record.repair for record in records] == ["vision", "vision"]
 
@@ -520,21 +545,21 @@ def test_every_call_writes_one_ledger_line(cache, make_client, fake_provider, le
 def test_estimate_counts_uncached_pages_only_and_covers_the_real_request(cache, make_client):
     parsed, content = make_parsed([PROSE, DAMAGED, DAMAGED])
     before = estimate([parsed], cache, lambda document: content)
-    assert (before.damaged_pages, before.pages_to_send) == (2, 2)
+    assert (before.pending_pages, before.pages_to_send) == (2, 2)
     assert before.input_tokens > 2 * 45 * 63  # the image alone is 45 x 63 patches
     assert 0 < before.expected_usd < before.worst_case_usd
 
     run([PROSE, DAMAGED, DAMAGED], cache, make_client())
     after = estimate([parsed], cache, lambda document: content)
-    assert (after.damaged_pages, after.pages_to_send, after.worst_case_usd) == (2, 0, 0.0)
+    assert (after.pending_pages, after.pages_to_send, after.worst_case_usd) == (2, 0, 0.0)
 
 
 def test_report_counts_each_stage_and_lists_flagged_pages(cache, ledger):
     parsed, content = make_parsed([PROSE, DAMAGED])
     result = escalate([parsed], cache, lambda document: content, None, "vision is off")
-    section = render_repair_section([parsed], result, ledger)
+    section = render_repair_section([parsed], [], result, ledger)
     assert "| after vision | 1 |" in section
     assert "| flagged | 1 |" in section
-    assert f"- rbi-90001 p2: {HAIKU} m2-formula-v1: vision is off" in section
+    assert f"- rbi-90001 p2: {HAIKU} {V1}: vision is off" in section
     assert "no API cost" in section
     assert "formula-only crops" in section

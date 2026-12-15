@@ -5,13 +5,13 @@
 URL. Parser: pymupdf4llm 2.2 on PyMuPDF 2.2, layout engine,
 OCR off. Each PDF is checked against its manifest SHA-256 before parsing.
 
-pages.jsonl SHA-256: `8b060533324d03336667a962113cce53ef38d92fb74c69fe8bef52ce68b46645`
+pages.jsonl SHA-256: `f2bf86279dc2cf6fbf1afacfb57d12a5df9a0d03d9d3f206dbc6f681771dfb13`
 
 ## Corpus totals
 
 | documents | pages | chars | approx. tokens (chars / 4) | low_text pages | repeated lines removed | page numbers removed |
 | --- | --- | --- | --- | --- | --- | --- |
-| 37 | 2641 | 4,811,660 | 1,202,915 | 1 | 164 | 2576 |
+| 37 | 2641 | 4,811,636 | 1,202,909 | 1 | 164 | 2576 |
 
 ## Per document
 
@@ -39,7 +39,7 @@ pages.jsonl SHA-256: `8b060533324d03336667a962113cce53ef38d92fb74c69fe8bef52ce68
 | rbi-13156 | 153 | 296,959 | 0 | 0 | 152 |
 | rbi-13157 | 25 | 47,862 | 0 | 0 | 24 |
 | rbi-13158 | 8 | 11,071 | 0 | 0 | 7 |
-| rbi-13159 | 414 | 822,149 | 0 | 0 | 413 |
+| rbi-13159 | 414 | 822,125 | 0 | 0 | 413 |
 | rbi-13160 | 41 | 66,362 | 0 | 0 | 40 |
 | rbi-13161 | 68 | 113,291 | 0 | 0 | 66 |
 | rbi-13162 | 37 | 68,834 | 0 | 0 | 37 |
@@ -73,20 +73,22 @@ A page is **damaged** when its text, markup aside, has any of: U+FFFD; a Malayal
 letter (the PDFs store large math symbols under those codes); a run of math letters in which every
 letter is doubled; a Hindi word with a foreign letter inside.
 
-| stage | damaged pages |
+| stage | pages left to repair |
 | --- | --- |
 | after cleaning | 75 |
-| after the deterministic repair | 37 |
+| after the text repair | 37 |
+| after the glyph repair | 35 |
 | after vision | 0 |
 
-20 of the 37 pages left for vision hold a Markdown table.
+The rungs, cheapest first: text repair (lines, page), glyph repair (glyphs), then vision. 20 of the 37 pages that the text repair left hold a Markdown table.
 
 | repair | pages |
 | --- | --- |
 | none | 2566 |
 | lines | 38 |
 | page | 0 |
-| vision | 37 |
+| glyphs | 2 |
+| vision | 35 |
 | flagged | 0 |
 
 - **lines**: the known Hindi letterhead is corrected, and a damaged line outside a table is
@@ -94,6 +96,14 @@ letter is doubled; a Hindi word with a foreign letter inside.
   if that text is itself sound and drops no math letter.
 - **page**: the whole page becomes plain text, only if it has no Markdown table and its plain text
   is sound.
+- **glyphs**: the page is parsed again after its formula font's map from glyph to text is corrected
+  in memory, which gives the right letters. The page stops here only if it has no damage left, the
+  guard accepts it, and it has no **stacked formula**. That is one of these, by position: a root
+  sign; a formula character 0.08 to 0.9 font sizes above or below the baseline of a neighbour at
+  most 2.5 font sizes away (sub- or superscript); a thin line at most 250 points long with formula
+  characters above and below it (fraction). Fixed here: rbi-13159 p155, rbi-13159 p158. Stacked formulas found:
+  fraction on 19, root on 7, sub- or superscript on 35. Those pages go on to vision with the corrected letters.
+  The comparison with vision alone is in `m2-glyph-vs-vision.md`.
 - **vision**: a model reread the page image. Its answer is accepted only if the guard,
   m2-guard-v5, finds that it
   - has no damage, and keeps at least 98% of the words outside formulas;
@@ -104,8 +114,10 @@ letter is doubled; a Hindi word with a foreign letter inside.
   The page is read by glyph id, the number of the shape that is drawn, because the PDFs' text layer
   has many formula letters wrong. Symbols and layout, such as what stands above a fraction bar, are
   not checked, so **this does not prove that a formula is right**. The steps, each tried only if the
-  guard rejected the answer before it: claude-haiku-5-5 with m2-formula-v1 (150 dpi); claude-haiku-5-5 with m2-formula-v2 (200 dpi); claude-sonnet-5-5 with m2-formula-v2 (200 dpi).
-- **flagged**: still damaged; the text from the rung before is kept.
+  guard rejected the answer before it: claude-haiku-5-5 with m2-glyph-v1 (150 dpi); claude-haiku-5-5 with m2-glyph-v2 (200 dpi); claude-sonnet-5-5 with m2-glyph-v2 (200 dpi). The answers in use were given
+  under the earlier prompt versions, which had the same rules but sent the damaged Markdown. They
+  still count, because the guard compares them with the page.
+- **flagged**: not repaired by any rung; the text from the glyph repair is kept.
 
 API calls of the runs that gave these answers, from the spend ledger:
 
@@ -115,12 +127,10 @@ API calls of the runs that gave these answers, from the spend ledger:
 
 ### Verdicts, then and now
 
-43 answers to 37 pages. Accepted when answered: 37. Accepted by the current guard, m2-guard-v5: 41.
+40 answers to 35 pages. Accepted when answered: 34. Accepted by the current guard, m2-guard-v5: 39.
 
 | page | model | prompt | verdict when answered | recall now | missing words now | accepted now | used | cost (USD) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| rbi-13159 p155 | claude-haiku-5-5 | m2-formula-v1 | m2-guard-v1: accepted | 0.980 | maturity ×2, erba ×1, sec ×1 | no: letters differ: missing none; added T ×4, M ×4 | no | 0.0010 |
-| rbi-13159 p155 | claude-haiku-5-5 | m2-formula-v2 | m2-guard-v5: accepted | 1.000 | none | yes | yes | 0.0016 |
 | rbi-13399 p71 | claude-haiku-5-5 | m2-formula-v1 | m2-guard-v1: word recall 0.900 is below 0.98 | 0.984 | sovereigns ×1, eligible ×1, non ×1 | yes | yes | 0.0009 |
 | rbi-13399 p71 | claude-haiku-5-5 | m2-formula-v2 | m2-guard-v1: word recall 0.905 is below 0.98 | 0.990 | eligible ×1, non ×1 | yes | no | 0.0012 |
 | rbi-13399 p71 | claude-sonnet-5-5 | m2-formula-v2 | m2-guard-v1: word recall 0.905 is below 0.98 | 0.990 | eligible ×1, non ×1 | yes | no | 0.0180 |

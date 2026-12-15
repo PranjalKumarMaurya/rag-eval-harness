@@ -1,4 +1,4 @@
-"""The last repair rung: a vision model rereads pages whose text layer cannot repair them."""
+"""The last repair rung: a vision model rereads the pages that no free rung could repair."""
 
 import base64
 import hashlib
@@ -14,6 +14,7 @@ import pymupdf
 
 from rag_eval.config import ConfigError, load_settings
 from rag_eval.corpus import Document
+from rag_eval.glyph_repair import GlyphPage
 from rag_eval.guard import (
     GUARD_VERSION,
     MIN_RECALL,
@@ -85,19 +86,31 @@ class Prompt:
 # The version is part of the cache key, so a prompt that has been used is never edited. Add a new
 # version instead, also when INSTRUCTION or EFFORT changes, or when the deterministic repair changes
 # the Markdown that is sent.
-PROMPTS = {
-    "m2-formula-v1": Prompt(SYSTEM, dpi=150),
-    "m2-formula-v2": Prompt(
-        SYSTEM
-        + """
+_V1 = Prompt(SYSTEM, dpi=150)
+_V2 = Prompt(
+    SYSTEM
+    + """
 - Transcribe the ENTIRE page. Keep every table row and every number exactly as on the page; \
 convert only formulas to LaTeX. Never drop, merge or summarise content.""",
-        dpi=200,
-    ),
+    dpi=200,
+)
+PROMPTS = {
+    "m2-formula-v1": _V1,
+    "m2-formula-v2": _V2,
+    # The same rules, sent with Markdown whose formula letters the glyph repair has corrected.
+    "m2-glyph-v1": _V1,
+    "m2-glyph-v2": _V2,
 }
 # (model, prompt version) in the order they are tried, cheapest first. A page moves to the next step
 # only when the guard rejects its answer to the one before.
 LADDER = (
+    (HAIKU, "m2-glyph-v1"),
+    (HAIKU, "m2-glyph-v2"),
+    (SONNET, "m2-glyph-v2"),
+)
+# Steps that are no longer called. Their paid answers still count: the guard compares an answer with
+# the page, so it does not matter which Markdown the model started from.
+RETIRED = (
     (HAIKU, "m2-formula-v1"),
     (HAIKU, "m2-formula-v2"),
     (SONNET, "m2-formula-v2"),
@@ -227,7 +240,7 @@ class Estimate:
     The token counts and expected_usd are for each page's next step only.
     """
 
-    damaged_pages: int
+    pending_pages: int
     pages_to_send: int
     input_tokens: int
     output_tokens: int
@@ -258,7 +271,7 @@ class VisionResult:
 
     @property
     def used(self) -> list[Attempt]:
-        """-> the answer each repaired page uses: the first accepted one, in LADDER order."""
+        """-> the answer each repaired page uses: its first accepted one."""
         first: dict[tuple[str, int], Attempt] = {}
         for attempt in self.attempts:
             if attempt.reason is None:
@@ -285,8 +298,9 @@ def _judge(entry: CacheEntry, reference: Reference) -> Attempt:
 def _cached_attempts(
     document: Document, page: int, cache: VisionCache, reference: Reference
 ) -> list[Attempt]:
-    """A page -> every cached answer to it, in LADDER order, judged by the current guard."""
-    entries = [cache.get(document.sha256, page, model, version) for model, version in LADDER]
+    """A page -> every cached answer to it, LADDER before RETIRED, judged by the current guard."""
+    steps = LADDER + RETIRED
+    entries = [cache.get(document.sha256, page, model, version) for model, version in steps]
     return [_judge(entry, reference) for entry in entries if entry is not None]
 
 
@@ -309,11 +323,11 @@ def estimate(
     The expected output is the page's own size plus 2,000 tokens of thinking (a guess). The worst
     case is every page climbing the whole ladder, with MAX_OUTPUT_TOKENS in every answer.
     """
-    damaged = pages = input_tokens = output_tokens = 0
+    waiting = pages = input_tokens = output_tokens = 0
     expected = worst = 0.0
     for parsed in documents:
-        pending = [record for record in parsed.records if record.damage]
-        damaged += len(pending)
+        pending = [record for record in parsed.records if record.pending]
+        waiting += len(pending)
         content = load_pdf(parsed.document) if pending else b""
         for record in pending:
             reference = page_reference(content, record.page, parsed, overrides)
@@ -331,7 +345,7 @@ def estimate(
             output_tokens += tokens_out
             expected += cost_usd(PROVIDER, model, tokens_in, tokens_out)
             worst += sum(cost_usd(PROVIDER, m, n, MAX_OUTPUT_TOKENS) for m, n in steps)
-    return Estimate(damaged, pages, input_tokens, output_tokens, expected, worst)
+    return Estimate(waiting, pages, input_tokens, output_tokens, expected, worst)
 
 
 # --- the manifest ----------------------------------------------------------------------------
@@ -395,13 +409,13 @@ def check_cache(
 ) -> None:
     """Parsed documents, local answers and the manifest -> nothing, or a ManifestError.
 
-    Runs before any call. For every damaged page, the cached answer that would be used must be the
+    Runs before any call. For every pending page, the cached answer that would be used must be the
     one in the manifest. A page without a usable cached answer is not an error: it goes to vision.
     """
     listed = {(entry.document_id, entry.page): entry for entry in manifest}
     wrong = []
     for parsed in documents:
-        pending = [record for record in parsed.records if record.damage]
+        pending = [record for record in parsed.records if record.pending]
         content = load_pdf(parsed.document) if pending else b""
         for record in pending:
             reference = page_reference(content, record.page, parsed, overrides)
@@ -427,12 +441,12 @@ def updated_manifest(
 ) -> list[ManifestEntry]:
     """The documents before vision, its result and the old manifest -> the new manifest.
 
-    A page that used an answer gets that answer's entry. A damaged page without one keeps its old
-    entry, so a run without a key or a cache does not erase the record. A page that is no longer
-    damaged loses its entry.
+    A page that used an answer gets that answer's entry. A pending page without one keeps its old
+    entry, so a run without a key or a cache does not erase the record. A page that no longer
+    needs vision loses its entry.
     """
-    damaged = {(r.document_id, r.page) for d in documents for r in d.records if r.damage}
-    entries = {(e.document_id, e.page): e for e in manifest if (e.document_id, e.page) in damaged}
+    pending = {(r.document_id, r.page) for d in documents for r in d.records if r.pending}
+    entries = {(e.document_id, e.page): e for e in manifest if (e.document_id, e.page) in pending}
     entries |= {(a.entry.document_id, a.entry.page): _manifest_entry(a) for a in result.used}
     return list(entries.values())
 
@@ -481,7 +495,7 @@ class _Reader:
         model: str,
         prompt_version: str,
     ) -> CacheEntry | str:
-        """One damaged page and a step of the ladder -> the answer, or why there is none."""
+        """One pending page and a step of the ladder -> the answer, or why there is none."""
         if self.client is None or self.stopped:
             return self.stopped
         png = page_png(content, record.page, PROMPTS[prompt_version].dpi)
@@ -538,10 +552,11 @@ def escalate(
     unavailable: str = "",
     overrides: Sequence[Override] = (),
 ) -> VisionResult:
-    """Parsed documents -> the same documents with every damaged page reread or flagged.
+    """Parsed documents -> the same documents with every pending page reread or flagged.
 
     The current guard first judges every cached answer to the page, whatever an older guard said.
-    If it accepts any, the one highest on LADDER is used and nothing is called, even with a client.
+    If it accepts any, the first on LADDER, then RETIRED, is used and nothing is called, even with a
+    client.
     Otherwise the page climbs the steps not tried yet until an answer is accepted. So a page's text
     depends only on the PDF, the answers and this code.
 
@@ -555,10 +570,10 @@ def escalate(
     cache_hits = 0
     repaired: list[ParsedDocument] = []
     for parsed in documents:
-        content = load_pdf(parsed.document) if any(r.damage for r in parsed.records) else b""
+        content = load_pdf(parsed.document) if any(r.pending for r in parsed.records) else b""
         records = []
         for record in parsed.records:
-            if record.damage:
+            if record.pending:
                 reference = page_reference(content, record.page, parsed, overrides)
                 tried = _cached_attempts(parsed.document, record.page, cache, reference)
                 cache_hits += len(tried)
@@ -673,29 +688,38 @@ def _overrides_table(overrides: Sequence[Override]) -> str:
 
 def render_repair_section(
     before: list[ParsedDocument],
+    glyph_pages: Sequence[GlyphPage],
     result: VisionResult,
     ledger: Ledger,
     overrides: Sequence[Override] = (),
     damage_test: str = "",
 ) -> str:
-    """Documents before escalation and what became of them -> the "Formula repair" section.
+    """Documents after the text repair and what became of them -> the "Formula repair" section.
 
     `damage_test` is the Markdown that experiments/guard_damage_test.py wrote, if any.
     """
-    after_text = [record for parsed in before for record in parsed.records if record.damage]
+    after_text = [record for parsed in before for record in parsed.records if record.pending]
+    fixed = [page for page in glyph_pages if page.fixed]
+    fixed_list = ", ".join(f"{page.document_id} p{page.page}" for page in fixed) or "none"
+    kinds = Counter(kind for page in glyph_pages for kind in page.stacked)
+    kinds_list = ", ".join(f"{kind} on {count}" for kind, count in sorted(kinds.items())) or "none"
     records = [record for parsed in result.documents for record in parsed.records]
     levels = Counter(record.repair for record in records)
     stages = markdown_table(
-        ["stage", "damaged pages"],
+        ["stage", "pages left to repair"],
         [
             ["after cleaning", str(sum(len(parsed.damaged_pages) for parsed in before))],
-            ["after the deterministic repair", str(len(after_text))],
-            ["after vision", str(sum(record.damage > 0 for record in records))],
+            ["after the text repair", str(len(after_text))],
+            ["after the glyph repair", str(len(after_text) - len(fixed))],
+            ["after vision", str(sum(record.pending for record in records))],
         ],
     )
     ladder = markdown_table(
         ["repair", "pages"],
-        [[level, str(levels[level])] for level in ("none", "lines", "page", "vision", "flagged")],
+        [
+            [level, str(levels[level])]
+            for level in ("none", "lines", "page", "glyphs", "vision", "flagged")
+        ],
     )
     flagged = "\n".join(
         f"- {document_id} p{page}: {why}" for document_id, page, why in result.flagged
@@ -709,8 +733,9 @@ letter is doubled; a Hindi word with a foreign letter inside.
 
 {stages}
 
-{sum(has_table(record.text) for record in after_text)} of the {len(after_text)} pages left for \
-vision hold a Markdown table.
+The rungs, cheapest first: text repair (lines, page), glyph repair (glyphs), then vision. \
+{sum(has_table(record.text) for record in after_text)} of the {len(after_text)} pages that the \
+text repair left hold a Markdown table.
 
 {ladder}
 
@@ -719,6 +744,14 @@ vision hold a Markdown table.
   if that text is itself sound and drops no math letter.
 - **page**: the whole page becomes plain text, only if it has no Markdown table and its plain text
   is sound.
+- **glyphs**: the page is parsed again after its formula font's map from glyph to text is corrected
+  in memory, which gives the right letters. The page stops here only if it has no damage left, the
+  guard accepts it, and it has no **stacked formula**. That is one of these, by position: a root
+  sign; a formula character 0.08 to 0.9 font sizes above or below the baseline of a neighbour at
+  most 2.5 font sizes away (sub- or superscript); a thin line at most 250 points long with formula
+  characters above and below it (fraction). Fixed here: {fixed_list}. Stacked formulas found:
+  {kinds_list}. Those pages go on to vision with the corrected letters.
+  The comparison with vision alone is in `m2-glyph-vs-vision.md`.
 - **vision**: a model reread the page image. Its answer is accepted only if the guard,
   {GUARD_VERSION}, finds that it
   - has no damage, and keeps at least {MIN_RECALL:.0%} of the words outside formulas;
@@ -729,8 +762,10 @@ vision hold a Markdown table.
   The page is read by glyph id, the number of the shape that is drawn, because the PDFs' text layer
   has many formula letters wrong. Symbols and layout, such as what stands above a fraction bar, are
   not checked, so **this does not prove that a formula is right**. The steps, each tried only if the
-  guard rejected the answer before it: {steps}.
-- **flagged**: still damaged; the text from the rung before is kept.
+  guard rejected the answer before it: {steps}. The answers in use were given
+  under the earlier prompt versions, which had the same rules but sent the damaged Markdown. They
+  still count, because the guard compares them with the page.
+- **flagged**: not repaired by any rung; the text from the glyph repair is kept.
 
 {_spend([attempt.entry for attempt in result.attempts], ledger)}
 

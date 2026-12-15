@@ -14,8 +14,10 @@ _UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 _LOWER = _UPPER.lower()
 _DIGITS = "0123456789"
 
-# The first glyph id of each run in Cambria Math (7,614 glyphs; the same font in every PDF of the
-# corpus that has formulas). Every glyph used on the 37 damaged pages was compared with its drawn
+GLYPH_COUNT = 7_614  # of the Cambria Math in the corpus, which the table below is for
+
+# The first glyph id of each run in Cambria Math (the same font in every PDF of the corpus that has
+# formulas). Every glyph used on the 37 damaged pages was compared with its drawn
 # shape on 2026-12-15.
 _RUNS = (
     (1775, _UPPER),  # bold

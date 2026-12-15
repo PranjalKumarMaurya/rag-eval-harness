@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from rag_eval.corpus import CorpusError, Document, load_manifest, read_verified_pdf
+from rag_eval.glyph_repair import repair_by_glyphs
 from rag_eval.guard import GuardError, read_overrides
 from rag_eval.llm import Ledger
 from rag_eval.parsing import (
@@ -74,12 +75,19 @@ def main() -> int:
                 flush=True,
             )
 
+        after_text = parsed
+        parsed, glyph_pages = repair_by_glyphs(after_text, load_pdf, overrides)
+        print(
+            f"Glyph repair: {sum(page.fixed for page in glyph_pages)} of {len(glyph_pages)} pages "
+            "fixed, the others go to vision with corrected letters",
+            flush=True,
+        )
         manifest = read_manifest(manifest_path)
         if not args.update_manifest:
             check_cache(parsed, cache, manifest, load_pdf, overrides)
         cost = estimate(parsed, cache, load_pdf, overrides)
         print(
-            f"Vision estimate: {cost.damaged_pages} damaged pages, {cost.pages_to_send} to send: "
+            f"Vision estimate: {cost.pending_pages} pages, {cost.pages_to_send} to send: "
             f"~{cost.input_tokens:,} input + ~{cost.output_tokens:,} output tokens, "
             f"~${cost.expected_usd:.3f} if each next answer passes, "
             f"at most ${cost.worst_case_usd:.3f} if every page climbs to the last model",
@@ -99,7 +107,9 @@ def main() -> int:
     sha256 = write_pages(records, pages_path)
     write_manifest(updated_manifest(parsed, result, manifest), manifest_path)
     damage_test = damage_path.read_text(encoding="utf-8").strip() if damage_path.exists() else ""
-    repair_section = render_repair_section(parsed, result, ledger, overrides, damage_test)
+    repair_section = render_repair_section(
+        after_text, glyph_pages, result, ledger, overrides, damage_test
+    )
     report = render_report(stats, sha256, repair_section)
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(report, encoding="utf-8")
