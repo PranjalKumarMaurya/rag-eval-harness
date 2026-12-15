@@ -1,0 +1,2 @@
+# The RBI PDFs are exact copies: Git must never change a byte of them (line endings on Windows, for example).
+data/raw/*.pdf binary

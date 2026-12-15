@@ -62,6 +62,10 @@ class Ledger:
             with path.open("a", encoding="utf-8") as f:
                 f.write(line)
 
+    def run_records(self, run_id: str) -> list[CallRecord]:
+        """run_id -> that run's calls, oldest first ([] if it has none)."""
+        return _read(self.run_file(run_id))
+
     def run_spend(self, run_id: str) -> float:
         """run_id -> total USD recorded for that run (0.0 if it has no calls yet)."""
         return _sum_cost(self.run_file(run_id))
@@ -71,9 +75,14 @@ class Ledger:
         return _sum_cost(self.ledger_file)
 
 
+def _read(path: Path) -> list[CallRecord]:
+    """JSONL file of CallRecords -> the records; a missing file is []."""
+    if not path.exists():
+        return []
+    with path.open(encoding="utf-8") as f:
+        return [CallRecord.model_validate_json(line) for line in f if line.strip()]
+
+
 def _sum_cost(path: Path) -> float:
     """JSONL file of CallRecords -> sum of cost_usd; a missing file is 0.0."""
-    if not path.exists():
-        return 0.0
-    with path.open(encoding="utf-8") as f:
-        return sum(CallRecord.model_validate_json(line).cost_usd for line in f if line.strip())
+    return sum((record.cost_usd for record in _read(path)), 0.0)

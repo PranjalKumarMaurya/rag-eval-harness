@@ -12,11 +12,12 @@ from html.parser import HTMLParser
 from http.client import HTTPException
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import Literal
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 PAGE_URL = "https://www.rbi.org.in/Scripts/BS_ViewMasDirections.aspx?id={page_id}"
-LICENSE = "RBI public document; not redistributed"
+LICENSE = "RBI public document; unmodified copy in data/raw; © Reserve Bank of India"
 # RBI's site may refuse urllib's default "Python-urllib/3.x" agent, so we send a browser's.
 USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -350,6 +351,25 @@ def _verify(document: Document, content: bytes, recovery: str) -> None:
         )
 
 
+def read_verified_pdf(document: Document, raw_dir: Path) -> bytes:
+    """Manifest document and raw PDF folder -> the PDF's bytes, checked against the manifest.
+
+    Raises CorpusError naming the document if the file is missing, unreadable or its SHA-256
+    differs from the manifest's.
+    """
+    path = _raw_path(raw_dir, document)
+    try:
+        content = path.read_bytes()
+    except FileNotFoundError as error:
+        raise CorpusError(
+            f"{document.document_id}: {path} is missing. Run scripts/download_corpus.py."
+        ) from error
+    except OSError as error:
+        raise CorpusError(f"{document.document_id}: cannot read {path}: {error}") from error
+    _verify(document, content, f"Inspect {path} and remove it, then run download_corpus.py.")
+    return content
+
+
 def _write_atomic(path: Path, content: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path = None
@@ -452,8 +472,10 @@ def lock_corpus(
     """Read each source page and its PDF -> yield a status per document, then write the corpus.
 
     Pages always come from the network. PDFs are downloaded, or, when pdf_dir is given, read
-    from files saved there by a browser under the PDF URL's file name; each missing file is
-    reported with its URL. PDFs and the manifest are written only after every document has
+    from files saved there by a browser under the PDF URL's file name. A file missing from
+    pdf_dir is taken from raw_dir instead if the page still links the PDF the manifest has, so
+    after an RBI update only the changed PDFs need saving; any other missing file is reported
+    with its URL. PDFs and the manifest are written only after every document has
     locked, so any failure, including a missing file, leaves both unchanged. A PDF whose
     SHA-256 differs from its manifest row is refused unless refresh is true. An unchanged PDF
     keeps its original retrieved_on date.
@@ -480,6 +502,10 @@ def lock_corpus(
         else:
             file_name = page.pdf_url.rsplit("/", 1)[-1]
             path = local_pdfs.get(file_name.lower())
+            kept = previous.get(document_id)
+            if path is None and kept is not None and kept.pdf_url == page.pdf_url:
+                ours = _raw_path(raw_dir, kept)  # RBI still links the PDF we have: keep our copy
+                path = ours if ours.is_file() else None
             if path is None:
                 missing += 1
                 yield f"Missing {document_id}: save {page.pdf_url} as {pdf_dir / file_name}"
@@ -508,6 +534,67 @@ def lock_corpus(
         _write_atomic(manifest_path, _manifest_bytes([document for document, _ in locked]))
     except OSError as error:
         raise CorpusError(f"Cannot write the locked corpus: {error}") from error
+
+
+# --- checking RBI for newer versions --------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RbiCheck:
+    """One locked document compared with what RBI publishes now."""
+
+    document_id: str
+    status: Literal["same", "same_page", "changed", "unreachable"]
+    detail: str = ""
+
+
+def check_rbi(
+    manifest_path: Path, *, fetch: Callable[[str], bytes] | None = None
+) -> Iterator[RbiCheck]:
+    """Compare each locked document with what RBI publishes now -> a result per document.
+
+    It writes nothing. Each direction's page says which PDF it links and when the direction was
+    last updated; if either differs from the manifest, RBI has a new version. If not, the PDF
+    itself is compared too, when RBI lets a script read it ("same"). RBI's PDF server usually
+    answers scripts with a bot check: then the page alone is compared ("same_page"), and no more
+    PDFs are asked for. A page that can't be read stops the check.
+    """
+    fetch = fetch or PoliteFetcher()
+    read_pdfs = True
+    for document in load_manifest(manifest_path):
+        document_id = document.document_id
+        try:
+            page = _read_page(document_id.removeprefix("rbi-"), fetch)
+        except CorpusError as error:
+            yield RbiCheck(document_id, "unreachable", str(error))
+            return
+        changes = []
+        if page.pdf_url != document.pdf_url:
+            changes.append("its page now links another PDF")
+        if page.updated_as_on != document.updated_as_on:
+            changes.append(
+                f"now updated as on {page.updated_as_on} (ours: {document.updated_as_on})"
+            )
+        if changes:
+            yield RbiCheck(document_id, "changed", "; ".join(changes))
+            continue
+        if read_pdfs:
+            try:
+                content = _get(fetch, document_id, page.pdf_url)
+                _require_pdf(document_id, page.pdf_url, content, _BOT_CHECK)
+            except CorpusError:
+                read_pdfs = False  # every later PDF would be refused too
+            else:
+                if hashlib.sha256(content).hexdigest() == document.sha256:
+                    yield RbiCheck(document_id, "same")
+                else:
+                    yield RbiCheck(document_id, "changed", "RBI changed the PDF in place")
+                continue
+        yield RbiCheck(
+            document_id,
+            "same_page",
+            "same PDF link and date; RBI did not let a script read the file",
+        )
 
 
 # --- downloading ----------------------------------------------------------------------------

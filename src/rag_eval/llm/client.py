@@ -19,7 +19,19 @@ class ProviderResult:
     output_tokens: int
 
 
-# (model, request) -> ProviderResult. Real SDK adapters arrive in later modules; tests pass fakes.
+@dataclass(frozen=True)
+class TextOutput:
+    """A text model's answer and why it stopped ("end_turn" means it is complete)."""
+
+    text: str
+    stop_reason: str
+
+
+class ProviderError(Exception):
+    """A provider call failed. Adapters raise this, so callers never import a provider SDK."""
+
+
+# (model, request) -> ProviderResult. Adapters live in this package; tests pass fakes.
 ProviderFn = Callable[[str, object], ProviderResult]
 
 

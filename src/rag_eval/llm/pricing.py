@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import date
 
 # Prices were checked against both source pages on this date. Update it when a price changes.
+# claude-sonnet-5-5 and claude-haiku-5-5 were checked again on 2026-12-14: unchanged.
 PRICES_AS_OF = date(2026, 12, 2)
 
 ANTHROPIC_PRICING_URL = "https://platform.claude.com/docs/en/about-claude/pricing"
