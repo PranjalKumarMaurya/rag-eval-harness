@@ -3,8 +3,11 @@
 import dataclasses
 import json
 import string
+from collections import Counter
 from decimal import Decimal
+from functools import cache
 
+import pymupdf
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
@@ -14,9 +17,14 @@ from rag_eval.guard import (
     GuardError,
     Override,
     Reference,
+    _in_order,
+    _shared,
     build_reference,
     letters,
+    listed,
     numbers,
+    page_blocks,
+    page_rows,
     read_overrides,
     rejection,
     swaps,
@@ -329,3 +337,110 @@ def test_adding_any_one_number_always_fails(rows, data):
     r = data.draw(st.integers(0, len(rows) - 1))
     rows[r].insert(data.draw(st.integers(0, len(rows[r]))), data.draw(NUMBER))
     assert rejection(as_text(rows), "end_turn", reference) is not None
+
+
+# --- gaps found by mutation testing (docs/results/m2b-mutation.md) --------------------------------
+
+
+def test_a_gap_between_digits_is_a_word_break_and_adds_no_letters():
+    assert words("3*2 and 1<sup>2</sup>") == Counter({"2": 2, "3": 1, "and": 1, "1": 1})
+    assert letters("$1*2$ and 1<sup>2</sup>") == letters("and")
+
+
+def test_latex_leftovers_and_misencoded_symbols_are_not_letters():
+    assert letters(r"$\frac45 K$") == letters("K")  # \frac45 is 4/5, no letters
+    assert letters(r"$a\,b \\ c$") == letters("a b c")  # spacing and line-break commands
+    assert letters("ρ അ ෍ K") == letters("ρ K")  # Malayalam and Sinhala code points: symbols
+
+
+def test_max_and_min_are_letters_and_differ():
+    assert letters(r"$\min(a, b)$") == letters("min(a, b)")
+    assert letters(r"$\max(a)$") != letters(r"$\min(a)$")
+
+
+def test_page_blocks_reads_the_page_it_is_given():
+    with pymupdf.open() as doc:
+        for text in ("First page", "Second page"):
+            doc.new_page().insert_text((72, 72), text)
+        content = doc.tobytes()
+    blocks = page_blocks(content, 2)
+    text = " ".join(s["text"] for b in blocks for line in b.get("lines", []) for s in line["spans"])
+    assert text == "Second page"
+
+
+def test_a_header_in_several_spans_or_with_other_spaces_is_still_left_out():
+    split = reference_for(["Directions, ", "2026"], ["where is 35"], headers=("_Directions, #_",))
+    assert "directions" not in split.words
+    glued = reference_for(["Directions,2026"], ["where is 35"], headers=("_Directions, #_",))
+    assert glued.numbers == {"35": 1}  # the row read by glyph lost the header's space
+
+
+def test_two_identical_lines_on_one_baseline_are_both_kept():
+    def line(x: float) -> dict:
+        return {"lines": [{"spans": [{"font": "ArialMT", "text": "Note A", "origin": (x, 50.0)}]}]}
+
+    assert build_reference([line(0.0), line(300.0)], []).words == words("Note A Note A")
+
+
+def test_only_a_gap_wider_than_a_fifth_of_the_font_size_is_a_space():
+    def row(gap: float) -> list[str]:
+        return page_rows(
+            [
+                Character("a", 0, 5, 20, 10, False, 0),
+                Character("b", 5 + gap, 10 + gap, 20, 10, False, 0),
+            ]
+        )
+
+    assert row(1.0) == ["ab"]  # 1 pt at size 10: kerning
+    assert row(3.0) == ["a b"]
+
+
+def test_a_baseline_that_moves_by_one_point_ends_a_number():
+    reference = reference_for(["(1-1", Span("2", raised=1.0), ")"])
+    assert reference.row_numbers == [["1", "1", "2"]]
+
+
+def test_word_recall_of_a_page_without_words_is_one():
+    assert word_recall("anything", Counter()) == 1.0
+
+
+def test_recall_of_exactly_the_limit_passes():
+    page_words = (PROSE.split() * 4)[:49]
+    reference = reference_for([" ".join([*page_words, "riskweight"])])
+    one_split = " ".join([*page_words, "risk weight"])  # same letters, one word fewer: 49/50
+    assert rejection(one_split, "end_turn", reference) is None
+    two_split = " ".join([*page_words[:-1], "ba nk", "risk weight"])  # 48/50
+    assert rejection(two_split, "end_turn", reference) == "word recall 0.960 is below 0.98"
+
+
+def test_listed_shows_at_most_ten_and_says_when_there_are_more():
+    ten = Counter({letter: 10 - i for i, letter in enumerate("abcdefghij")})
+    shown = "a ×10, b ×9, c ×8, d ×7, e ×6, f ×5, g ×4, h ×3, i ×2, j ×1"
+    assert listed(ten) == shown
+    eleven = Counter({letter: 11 - i for i, letter in enumerate("abcdefghijk")})
+    assert listed(eleven) == "a ×11, b ×10, c ×9, d ×8, e ×7, f ×6, g ×5, h ×4, i ×3, j ×2, …"
+
+
+def test_shared_counts_repeats():
+    assert _shared(["4", "4", "5", "4"], ["4", "5", "4"]) == ["4", "4", "5"]
+
+
+@cache
+def longest_common(left: tuple[str, ...], right: tuple[str, ...]) -> int:
+    """The textbook recursion: the judge for _in_order's table."""
+    if not left or not right:
+        return 0
+    if left[0] == right[0]:
+        return 1 + longest_common(left[1:], right[1:])
+    return max(longest_common(left[1:], right), longest_common(left, right[1:]))
+
+
+@given(st.lists(st.sampled_from("123"), max_size=7), st.lists(st.sampled_from("123"), max_size=7))
+def test_in_order_is_the_longest_common_subsequence(left, right):
+    assert _in_order(left, right) == longest_common(tuple(left), tuple(right))
+
+
+def test_a_swap_is_found_in_an_answer_line_with_only_two_numbers():
+    assert swaps("from 20 to 10", reference_for(["from 10 to 20"])) == [
+        "row 1: page 10 20, answer 20 10"
+    ]

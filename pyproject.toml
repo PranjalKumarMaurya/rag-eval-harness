@@ -58,3 +58,16 @@ markers = [
     "slow: runs pymupdf4llm's layout model or a process pool; make check skips these, CI does not",
 ]
 strict = true
+
+[tool.mutmut]
+# Mutation testing, run by hand (not a dependency; see docs/results/m2b-mutation.md):
+#   uv run --with mutmut==3.10.0 mutmut run --max-children 4
+# Only the guard is mutated; the tests are those that reach it.
+source_paths = ["src/"]
+only_mutate = ["src/rag_eval/guard.py"]
+pytest_add_cli_args_test_selection = [
+    "tests/test_guard.py",
+    "tests/test_vision.py",
+    "tests/test_recipes.py",
+    "tests/test_glyph_repair.py",
+]

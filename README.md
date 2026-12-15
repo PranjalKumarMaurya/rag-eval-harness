@@ -257,6 +257,9 @@ make check   # ruff check + ruff format --check + pyright + pytest without slow 
 make test    # every test, slow ones too (tests cannot touch the network)
 ```
 
+Mutation testing of the guard is run by hand, not in CI; the results and the commands are in
+`docs/results/m2b-mutation.md`.
+
 CI runs the same checks on every pull request and on every push to `main` or a module branch (job
 `lint-and-test`), and also measures test coverage: the log lists the lines no test runs, and the total
 appears as a notice on the run's page. There is no minimum yet. The `Reproduce` workflow then runs
