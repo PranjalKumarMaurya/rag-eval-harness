@@ -48,6 +48,10 @@ If a result is different: when a library version differs, run `uv sync --locked`
 When only some pages differ, the layout model may round differently on your processor. Please open
 an issue with the saved output either way, so we can look.
 
+You can also see the results without running anything: the `Reproduce` workflow runs this script
+on fresh Linux, Windows and macOS machines after every push, and shows its summary on each run's
+page in [GitHub Actions](https://github.com/PranjalKumarMaurya/rag-eval-harness/actions/workflows/reproduce.yml).
+
 ### Or let Claude Code set it up
 
 [Claude Code](https://code.claude.com/docs/en/setup) can check your computer, tell you what is
@@ -251,7 +255,11 @@ uv run python scripts/parse_corpus.py --no-vision       # makes no API call
 make check   # ruff check + ruff format --check + pytest (tests cannot touch the network)
 ```
 
-CI runs the same checks on every pull request and on every push to `main` (job `lint-and-test`).
+CI runs the same checks on every pull request and on every push to `main` or a module branch (job
+`lint-and-test`). The `Reproduce` workflow then runs `scripts/reproduce.py --no-rbi-check` on fresh
+Linux, Windows and macOS machines and compares every result with `data/reproduce_baseline.json`.
+Both are free for a public repository and need no API key. The heavy runs happen there; run
+`make check` locally before every commit.
 
 ## Layout
 

@@ -8,8 +8,10 @@ Built module by module; the owner designs each module and must be able to explai
 ## Hard rules
 1. **Secrets.** Never read, print, echo, cat, grep or log `.env`. Code loads keys via environment
    variables only. Never write a key into any file, test, log or commit.
-2. **Git.** Commit on request only; never push; never `--force`. Remote is the personal account via
-   the `github-personal` SSH alias. Small commits with messages that explain why.
+2. **Git.** Commit on request only. Claude may push module branches (`mN-*`) to origin to run CI, and
+   read the results with `gh`. Never push `main`, never `--force`, never merge: the owner opens and merges
+   pull requests. Remote is the personal account via the `github-personal` SSH alias. Small commits with
+   messages that explain why.
 3. **Scope.** One module per session. Touch only the files the session's task names; anything else,
    ask first.
 4. **Spend.** No paid API call outside the budget-checked client. Tests never call a paid API
@@ -57,7 +59,9 @@ Built module by module; the owner designs each module and must be able to explai
 - Every paid call goes through `rag_eval.llm`; nothing else imports `anthropic` or `voyageai`
 - Tests never touch the network (pytest-socket enforces it); paid clients are faked in tests
 - Prices live in one table with the date and source URL
-- Git: one branch per module named `mN-<name>`; PR into `main`; CI job `lint-and-test` must pass
+- Git: one branch per module named `mN-<name>`; PR into `main`; CI job `lint-and-test` must pass. The
+  `Reproduce` workflow runs the reproduce script on Linux, Windows and macOS after each push; the heavy
+  runs happen there, and `make check` still runs locally before every commit
 - Every module adds its step to `STEPS` in `scripts/reproduce.py` (a step that always needs a paid
   API lists its keys, and is asked for them at the start), records the results with `--record` on
   the build computer, and commits `data/reproduce_baseline.json`

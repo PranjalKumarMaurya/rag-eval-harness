@@ -1,7 +1,8 @@
 {
  "checks": {
   "lint_errors": 0,
-  "tests": 257
+  "skipped": 0,
+  "tests": 260
  },
  "computer": {
   "cores": 12,

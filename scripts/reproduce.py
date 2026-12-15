@@ -75,6 +75,7 @@ class Run:
     measured: dict[str, Any]
     interactive: bool = True
     secrets: dict[str, str] = field(default_factory=dict)  # keys typed in: memory only, never shown
+    check_rbi: bool = True  # --no-rbi-check turns it off, as on GitHub's runners
 
     def ask(self, prompt: str, hidden: bool = False) -> str:
         """Ask the person at the keyboard. A hidden answer is neither shown nor recorded."""
@@ -297,11 +298,15 @@ def code_checks(run: Run) -> dict[str, Value]:
     for _ in command_lines("-m", "ruff", "check", "."):
         pass
     run.say("Running the unit tests. They use small made-up pages and no network.")
-    passed = 0
+    passed = skipped = 0
     for line in command_lines("-m", "pytest", "-q"):
         if match := re.search(r"(\d+) passed", line):
             passed = int(match[1])
-    return {"lint_errors": 0, "tests": passed}
+        if match := re.search(r"(\d+) skipped", line):
+            skipped = int(match[1])
+    # A failing test stops the run. The number that pass grows with each module, so it is shown, not
+    # compared; a skipped test is compared, because it is a check that did not run on this computer.
+    return {"lint_errors": 0, "tests": passed, "skipped": skipped}
 
 
 def corpus(run: Run) -> dict[str, Value]:
@@ -327,7 +332,9 @@ def corpus(run: Run) -> dict[str, Value]:
         + (f", {downloaded} missing ones downloaded from RBI." if downloaded else ".")
     )
     facts: dict[str, Value] = {"verified": verified}
-    if run.confirm(
+    if not run.check_rbi:
+        run.say("RBI's site is not checked in this run (--no-rbi-check).")
+    elif run.confirm(
         "Check RBI's site for newer versions? It reads each page and PDF, about 2 minutes."
     ):
         facts |= compare_with_rbi(run, total)
@@ -497,7 +504,11 @@ STEPS = (
         "Check the code",
         "Runs the style check and all unit tests.",
         "Shows that the code itself works here, before any real data is touched.",
-        (Fact("lint_errors", "style errors"), Fact("tests", "unit tests passed")),
+        (
+            Fact("lint_errors", "style errors"),
+            Fact("skipped", "unit tests skipped"),
+            Fact("tests", "unit tests passed", must_match=False),
+        ),
         code_checks,
     ),
     Step(
@@ -684,7 +695,40 @@ def summary(run: Run, results: dict[str, tuple[list[Comparison], float]], failur
         )
         style = "yellow"
     run.console.print(Panel(text, border_style=style, padding=(1, 2)))
+    if page := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(page, "a", encoding="utf-8") as file:
+            file.write(markdown_summary(results, failure, text))
     return good
+
+
+def markdown_summary(
+    results: dict[str, tuple[list[Comparison], float]], failure: str, verdict: str
+) -> str:
+    """The verdicts -> a Markdown summary for the page of a GitHub Actions run."""
+    lines = [
+        f"## Reproduce on {platform.system()} {platform.machine()}",
+        "",
+        "| step | same | different | result |",
+        "| --- | --- | --- | --- |",
+    ]
+    differences = []
+    for step in STEPS:
+        if step.key not in results:
+            lines.append(f"| {step.title} | – | – | not finished |")
+            continue
+        rows = results[step.key][0]
+        wrong = [row for row in rows if row.verdict in ("different", "missing")]
+        same = sum(row.verdict == "same" for row in rows)
+        lines.append(f"| {step.title} | {same} | {len(wrong)} | {'✗' if wrong else '✓'} |")
+        differences += [
+            f"- {step.title}: {row.label}: {row.built} here {row.here}" for row in wrong
+        ]
+    lines += ["", verdict.replace("\n", " "), ""]
+    if failure:
+        lines += ["```", failure, "```", ""]
+    if differences:
+        lines += ["Different, as build computer then here:", "", *differences, ""]
+    return "\n".join(lines) + "\n"
 
 
 def main() -> int:
@@ -695,12 +739,18 @@ def main() -> int:
         action="store_true",
         help="on the build computer only: save this run's results as the baseline",
     )
+    parser.add_argument(
+        "--no-rbi-check",
+        action="store_true",
+        help="don't contact RBI's site to look for newer versions of the PDFs",
+    )
     args = parser.parse_args()
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8")  # a Windows terminal may not use it by itself
 
     console = Console(record=True, highlight=False)
     run = Run(console, read_baseline(BASELINE), {}, interactive=sys.stdin.isatty())
+    run.check_rbi = not args.no_rbi_check
     results: dict[str, tuple[list[Comparison], float]] = {}
     failure = ""
     welcome(run)

@@ -3,7 +3,9 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    # A module branch is checked on every push, so its results reach the Claude Code session that
+    # pushed it before any pull request exists.
+    branches: [main, "m*-*"]
 
 permissions:
   contents: read

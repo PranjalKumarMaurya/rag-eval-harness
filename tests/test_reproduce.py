@@ -341,3 +341,53 @@ def test_an_unreachable_rbi_does_not_stop_the_run(script, monkeypatch):
     run = make_run(script, answers=[""])
     assert script.corpus(run)["rbi_same"] == 0
     assert "Could not check RBI's site" in run.console.export_text()
+
+
+# --- on GitHub Actions -------------------------------------------------------------------------
+
+
+def test_rbi_is_not_contacted_with_no_rbi_check(script, monkeypatch):
+    commands = []
+    monkeypatch.setattr(
+        script, "command_lines", lambda *c, **k: commands.append(c[0]) or iter(["Verified rbi-1"])
+    )
+    run = make_run(script, answers=[])  # any question would fail
+    run.check_rbi = False
+    assert script.corpus(run) == {"verified": 1}
+    assert commands == ["scripts/download_corpus.py"]
+
+
+def test_github_gets_a_markdown_summary_with_every_difference(script, monkeypatch, tmp_path):
+    def step(key, value):
+        return script.Step(key, "M9", key.title(), "w", "y", (Fact("n", "pages"),), lambda r: value)
+
+    page = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(page))
+    monkeypatch.setattr(script, "ROOT", tmp_path)
+    monkeypatch.setattr(script, "BASELINE", tmp_path / "baseline.json")
+    monkeypatch.setattr(script, "STEPS", (step("a", {"n": 1}), step("b", {"n": 2})))
+    monkeypatch.setattr(sys, "argv", ["reproduce.py", "--record"])
+    assert script.main() == 0
+    monkeypatch.setattr(script, "STEPS", (step("a", {"n": 1}), step("b", {"n": 3})))
+    monkeypatch.setattr(sys, "argv", ["reproduce.py"])
+    assert script.main() == 1
+    text = page.read_text(encoding="utf-8").split("## Reproduce on")[-1]
+    assert "| A | 1 | 0 | ✓ |" in text and "| B | 0 | 1 | ✗ |" in text
+    assert "- B: pages: 2 here 3" in text
+
+
+def test_a_new_test_needs_no_new_baseline_but_a_skipped_one_fails(script, monkeypatch):
+    def checks(summary):
+        monkeypatch.setattr(script, "command_lines", lambda *c, **k: iter([summary]))
+        return script.code_checks(make_run(script, answers=[]))
+
+    step = next(step for step in script.STEPS if step.run is script.code_checks)
+    built = {"lint_errors": 0, "skipped": 0, "tests": 257}
+    rows = compare(step.facts, checks("259 passed in 9s"), built)
+    assert {row.label: row.verdict for row in rows} == {
+        "style errors": "same",
+        "unit tests skipped": "same",
+        "unit tests passed": "info",
+    }
+    rows = compare(step.facts, checks("257 passed, 2 skipped in 9s"), built)
+    assert [row.label for row in rows if row.verdict == "different"] == ["unit tests skipped"]
