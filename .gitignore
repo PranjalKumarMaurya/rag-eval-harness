@@ -28,6 +28,7 @@ dist/
 build/
 .coverage
 htmlcov/
+mutants/
 
 # --- notebooks / editors / OS ---
 .ipynb_checkpoints/

@@ -10,6 +10,7 @@ import re
 import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
+from typing import Any, cast
 
 import pymupdf
 import pymupdf4llm
@@ -81,10 +82,14 @@ def _correct_fonts(doc: pymupdf.Document, pages: Sequence[int]) -> int:
         kind, reference = doc.xref_get_key(xref, "ToUnicode")
         if not is_math_font(font[3]) or font[2] != "Type0" or kind != "xref":
             continue
-        if pymupdf.Font(fontbuffer=doc.extract_font(xref)[3]).glyph_count != GLYPH_COUNT:
+        # Without named=True, extract_font returns (name, extension, type, font file).
+        font_file = cast(tuple[str, str, str, bytes], doc.extract_font(xref))[3]
+        if pymupdf.Font(fontbuffer=font_file).glyph_count != GLYPH_COUNT:
             continue
         stream = int(reference.split()[0])
-        cmap = doc.xref_stream(stream).decode("latin-1")
+        # xref_stream gives None for an object that is not a stream. A ToUnicode entry is always a
+        # stream in the corpus; handling None would change behaviour, so it is left to fail here.
+        cmap = doc.xref_stream(stream).decode("latin-1")  # pyright: ignore[reportOptionalMemberAccess]
         if "beginbfrange" in cmap:
             continue
         doc.update_stream(stream, corrected_map(cmap).encode("latin-1"))
@@ -103,8 +108,11 @@ def glyph_markdown(content: bytes, pages: Sequence[int]) -> dict[int, str]:
         # The corrected map is read only when the file is opened again.
         fixed = doc.tobytes()
     with pymupdf.open(stream=fixed, filetype="pdf") as doc:
-        chunks = pymupdf4llm.to_markdown(
-            doc, pages=[page - 1 for page in pages], page_chunks=True, use_ocr=False
+        chunks = cast(
+            list[dict[str, Any]],  # page_chunks=True: a list of dicts, not one string
+            pymupdf4llm.to_markdown(
+                doc, pages=[page - 1 for page in pages], page_chunks=True, use_ocr=False
+            ),
         )
     return {chunk["metadata"]["page_number"]: chunk["text"] for chunk in chunks}
 

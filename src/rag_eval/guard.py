@@ -8,6 +8,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
+from typing import Any, cast
 
 import pymupdf
 
@@ -165,7 +166,8 @@ class Reference:
 def page_blocks(content: bytes, page: int) -> list[dict]:
     """PDF bytes and a 1-based page number -> PyMuPDF's plain text blocks, with each span's font."""
     with pymupdf.open(stream=content, filetype="pdf") as doc:
-        return doc[page - 1].get_text("dict")["blocks"]
+        # PyMuPDF's get_text returns str, dict or list by option; "dict" gives a dict.
+        return cast(dict[str, Any], doc[page - 1].get_text("dict"))["blocks"]
 
 
 def _prose(blocks: list[dict], repeated: set[str]) -> str:

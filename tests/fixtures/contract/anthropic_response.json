@@ -1,0 +1,38 @@
+{
+  "model": "claude-haiku-5-5",
+  "id": "msg_011Ci2s9bEcNPpLYbtmfDDHG",
+  "type": "message",
+  "role": "assistant",
+  "content": [
+    {
+      "type": "thinking",
+      "thinking": "",
+      "signature": "CAQSnAYKEAgUGAI4AUIIdGhpbmtpbmcSDOyCh3xJMP45HvJ8ARoMhb2o/K32PB66p1laIjD6mXOFtjU7YKeLME0YIp2d3oZPmjDq9GJzEWuGoDyBZcKT5a7qjswUaQV3FQXkQzoquQWNyyYwC1jWYxvTVr6GB7MWafVki1mTPgpbbiGYqOJJGQMu3vVi2j1ONcqbRQXlFSVmSpODk33i7Sv/rSyqoja2Uk0sY8rVbMk5afy/bdDcX/VjCP9APA8516yp2cxKDghMRGnau56WE2ZeTPcAewjWZlmiRWoiJZTV6ZmO4gMK+8JhgLdnC9cUkOzdWpN2lXAUF8/93d4KikDcen/l3JbHyBCgEf4bw9TW5yde37Ekjt5nGSWqcqAktMf2BT0jx4mpV3CJIaolNK1dax6CscPDlY/LR3tAa4r/urY3ze8LmITolDsOFG09HPWOIolf98sIrZalvK5Hzb5FZnqstixciPh1PtT3B8ng3WjeEwKxDATv/rbT2w3cUXKPRLO+DZcmDnJZum1zX6ytVTgtqL/X20OHGoBTzXnttqVv1vJPcJBPoJxfKXjKz6yWJE38kAIauI84Wz7pGYNDH2tsOWrdoUIiKR8d0eOydd2NtDmeOE4ruTfmiBNoxVUJK4SuZA7GZB38+WCYX8GOLnQ/92Ro72dbZpFMoSb6REuwQHYkqWYQIfymFJjWRWQl+aBr/sefWgPYlOolpzacn2mirBOE5yMyZRDr7pkwUYIZ9te/zHCz0HHUo3mpwxcaKrgHKWUJBeRxFW34mPGp953aPNv6QOOH+p/8XiWypwBzVqzSVwZBGMkU6i391ZvhIgCa7qaPhAcQ8yoW+C7EGuPTkK8lXOjbA0l7xKKaYBCnZqhNrzcxKZEZiACArMkIx9Cifcs+rSbj2j2366oUw7QDkudsS5LHvl7sX3+JTox3fXCAAvtXDD3liQmmet1u0MrTm/mDaugJ1ffDz2CJvD3UGJriNzV4eTpFRiOirPDbzhhpf8gkZB6xoQzQAp4kAgdi3ALs+SOin+TWSJHDKxadovxU1US7Vm2hmSZGGAE="
+    },
+    {
+      "type": "text",
+      "text": "## 4. Capital for small loans\n\n4.1 A test bank shall hold capital of at least 9.5 per cent of its risk-weighted assets.\n\n4.2 The capital charge for one loan is\n\n$$K = 0.08 \\times RW \\times EAD$$\n\nwhere _RW_ is the risk weight in Table 2 and _EAD_ is the exposure at default.\n\n**Table 2: Risk weights**\n\n|Borrower|Risk weight|Limit (₹)|\n|---|---|---|\n|Household|35%|1,00,000|\n|Small firm|75%|25,000|\n|Other|100%|5,000|\n\n4.3 A loan above ₹50,000 needs a second signature, recorded on the same day."
+    }
+  ],
+  "container": null,
+  "stop_reason": "end_turn",
+  "stop_sequence": null,
+  "stop_details": null,
+  "usage": {
+    "input_tokens": 3524,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 0,
+    "cache_creation": {
+      "ephemeral_5m_input_tokens": 0,
+      "ephemeral_1h_input_tokens": 0
+    },
+    "output_tokens": 339,
+    "output_tokens_details": {
+      "thinking_tokens": 106
+    },
+    "service_tier": "standard",
+    "inference_geo": "global",
+    "speed": "standard"
+  },
+  "diagnostics": null
+}

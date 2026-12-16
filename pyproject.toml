@@ -19,7 +19,10 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "hypothesis>=6.173.3",
+    "pyright[nodejs]>=1.1.414",
     "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
     "pytest-socket>=0.8.1",
     "ruff>=0.17.6",
 ]
@@ -36,9 +39,35 @@ select = ["E", "W", "F", "I", "B", "UP", "SIM", "ANN"]
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["ANN"]
 
+[tool.pyright]
+# The package only; tests and scripts are checked by running them. "standard" is pyright's default
+# rule set: it reports real type errors without the strict mode's demands on untyped libraries.
+include = ["src"]
+typeCheckingMode = "standard"
+pythonVersion = "3.12"
+
 [tool.pytest]
 minversion = "9.0"
 testpaths = ["tests"]
 # --disable-socket: pytest-socket makes any network access in a test raise SocketBlockedError.
 addopts = ["-ra", "--disable-socket"]
+# strict (below) refuses a mark that is not listed here.
+markers = [
+    "unit: our functions on data made in the test; every test not marked integration",
+    "integration: a real engine end to end: a PDF parse, the SDK's HTTP layer, reproduce.py's main",
+    "slow: runs pymupdf4llm's layout model or a process pool; make check skips these, CI does not",
+]
 strict = true
+
+[tool.mutmut]
+# Mutation testing, run by hand (not a dependency; see docs/results/m2b-mutation.md):
+#   uv run --with mutmut==3.10.0 mutmut run --max-children 4
+# Only the guard is mutated; the tests are those that reach it.
+source_paths = ["src/"]
+only_mutate = ["src/rag_eval/guard.py"]
+pytest_add_cli_args_test_selection = [
+    "tests/test_guard.py",
+    "tests/test_vision.py",
+    "tests/test_recipes.py",
+    "tests/test_glyph_repair.py",
+]

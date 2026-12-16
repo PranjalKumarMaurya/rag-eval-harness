@@ -1,14 +1,20 @@
 """The Anthropic adapter, run through the real SDK with a fake HTTP transport (no network)."""
 
+import copy
 import json
+from pathlib import Path
 
 import anthropic
 import httpx2
 import pytest
 from pydantic import SecretStr
 
-from rag_eval.llm import ProviderError, TextOutput
-from rag_eval.llm.anthropic_provider import anthropic_provider, check_key
+from rag_eval.llm import BudgetedClient, BudgetGuard, ProviderError, TextOutput, cost_usd
+from rag_eval.llm.anthropic_provider import anthropic_provider, check_key, keep_responses
+from rag_eval.vision import HAIKU, MAX_OUTPUT_TOKENS, PROVIDER, build_request
+
+# The real SDK runs end to end here, down to its HTTP layer.
+pytestmark = pytest.mark.integration
 
 REQUEST = {"max_tokens": 50, "messages": [{"role": "user", "content": "PAGE-TEXT"}]}
 
@@ -104,3 +110,68 @@ def test_no_connection_is_named_as_such():
     http_client = httpx2.Client(transport=httpx2.MockTransport(handler))
     sdk = anthropic.Anthropic(api_key="test-key", http_client=http_client, max_retries=0)
     assert "Could not reach Anthropic" in check_key(SecretStr("test-key"), client=sdk)
+
+
+# --- contract: one real answer, recorded once, replayed offline ----------------------------------
+
+# Recorded by scripts/record_contract.py from one paid call on an invented page (no RBI text).
+CONTRACT = Path(__file__).parent / "fixtures" / "contract"
+
+
+def without_image_data(request: dict) -> dict:
+    """A request -> a copy without the image data: the recording keeps only its SHA-256."""
+    copied = copy.deepcopy(request)
+    del copied["messages"][0]["content"][0]["source"]["data"]
+    return copied
+
+
+def test_a_recorded_answer_replays_through_the_sdk_the_adapter_and_the_ledger(ledger):
+    recorded = json.loads((CONTRACT / "anthropic_response.json").read_text(encoding="utf-8"))
+    sent_then = json.loads((CONTRACT / "anthropic_request.json").read_text(encoding="utf-8"))
+    markdown = (CONTRACT / "page.md").read_text(encoding="utf-8").rstrip("\n")
+    sent = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        sent.append(json.loads(request.content))
+        return httpx2.Response(200, json=recorded)
+
+    http_client = httpx2.Client(transport=httpx2.MockTransport(handler))
+    sdk = anthropic.Anthropic(api_key="test-key", http_client=http_client, max_retries=0)
+    client = BudgetedClient(
+        provider=PROVIDER,
+        provider_fn=anthropic_provider(SecretStr("test-key"), client=sdk),
+        run_id="contract",
+        guard=BudgetGuard(ledger, 1.0, 10.0),
+        ledger=ledger,
+    )
+    request = build_request(b"any image", markdown, "m2-glyph-v1")
+    result = client.call(
+        HAIKU, request, estimated_input_tokens=4_000, max_output_tokens=MAX_OUTPUT_TOKENS
+    )
+
+    # What the vision rung sends today is what the API accepted when the answer was recorded. A
+    # changed prompt, model or option fails here: record again with scripts/record_contract.py.
+    assert without_image_data(sent[0]) == without_image_data(sent_then)
+    # The real answer starts with a thinking block, so the text is picked by type.
+    assert [block["type"] for block in recorded["content"]] == ["thinking", "text"]
+    assert result.output == TextOutput(recorded["content"][1]["text"], recorded["stop_reason"])
+    usage = recorded["usage"]
+    assert (result.input_tokens, result.output_tokens) == (
+        usage["input_tokens"],
+        usage["output_tokens"],
+    )
+    [line] = ledger.run_records("contract")
+    assert line.cost_usd == cost_usd(PROVIDER, HAIKU, usage["input_tokens"], usage["output_tokens"])
+
+
+def test_the_recording_hook_keeps_each_status_and_body():
+    responses: list[tuple[int, bytes]] = []
+    body = message("end_turn", [{"type": "text", "text": "# Page"}])
+    http_client = httpx2.Client(
+        transport=httpx2.MockTransport(lambda request: httpx2.Response(200, json=body)),
+        event_hooks={"response": [keep_responses(responses)]},
+    )
+    sdk = anthropic.Anthropic(api_key="test-key", http_client=http_client, max_retries=0)
+    anthropic_provider(SecretStr("test-key"), client=sdk)("claude-haiku-5-5", REQUEST)
+    [(status, content)] = responses
+    assert status == 200 and json.loads(content) == body

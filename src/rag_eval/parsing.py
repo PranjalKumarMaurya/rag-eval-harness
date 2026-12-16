@@ -11,7 +11,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, replace
 from difflib import SequenceMatcher
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal, cast
 
 import pymupdf
 import pymupdf4llm
@@ -154,7 +154,10 @@ def markdown_pages(content: bytes, document_id: str) -> list[str]:
         raise ParsingError("pymupdf4llm's layout engine is not active; refusing to parse")
     with pymupdf.open(stream=content, filetype="pdf") as doc:
         page_count = doc.page_count
-        chunks = pymupdf4llm.to_markdown(doc, page_chunks=True, use_ocr=False)
+        # to_markdown returns one string, or with page_chunks=True a list of dicts.
+        chunks = cast(
+            list[dict[str, Any]], pymupdf4llm.to_markdown(doc, page_chunks=True, use_ocr=False)
+        )
     numbers = [chunk["metadata"]["page_number"] for chunk in chunks]
     if numbers != list(range(1, page_count + 1)):
         raise ParsingError(f"{document_id}: expected pages 1..{page_count}, got {numbers}")
@@ -164,7 +167,7 @@ def markdown_pages(content: bytes, document_id: str) -> list[str]:
 def plain_pages(content: bytes) -> list[str]:
     """PDF bytes -> PyMuPDF's plain text for each page: the PDF's own text layer, no Markdown."""
     with pymupdf.open(stream=content, filetype="pdf") as doc:
-        return [page.get_text() for page in doc]
+        return [cast(str, page.get_text()) for page in doc]  # no option: plain text
 
 
 # --- cleaning --------------------------------------------------------------------------------

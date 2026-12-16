@@ -5,10 +5,26 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from hypothesis import settings
 
 from rag_eval.llm import BudgetedClient, BudgetGuard, Ledger, ProviderResult
 
 FIXED_NOW = datetime(2026, 12, 2, 12, 0, 0, tzinfo=UTC)
+
+# Property tests (Hypothesis) try the same examples on every run and every computer:
+# - derandomize: each test's seed is a hash of the test itself, so it is fixed;
+# - database=None: no examples are saved in the repo between runs;
+# - deadline=None: no time limit per example, because GitHub's runners are slower than a laptop;
+# - print_blob: a failure prints the line that replays it exactly.
+settings.register_profile("repo", derandomize=True, database=None, deadline=None, print_blob=True)
+settings.load_profile("repo")
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Every test not marked integration is a unit test, so `-m unit` selects exactly those."""
+    for item in items:
+        if item.get_closest_marker("integration") is None:
+            item.add_marker(pytest.mark.unit)
 
 
 class FakeProvider:

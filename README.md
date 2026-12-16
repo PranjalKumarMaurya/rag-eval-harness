@@ -253,12 +253,18 @@ uv run python scripts/parse_corpus.py --no-vision       # makes no API call
 ## Checks
 
 ```sh
-make check   # ruff check + ruff format --check + pytest (tests cannot touch the network)
+make check   # ruff check + ruff format --check + pyright + pytest without slow tests
+make test    # every test, slow ones too (tests cannot touch the network)
 ```
 
+Mutation testing of the guard is run by hand, not in CI; the results and the commands are in
+`docs/results/m2b-mutation.md`.
+
 CI runs the same checks on every pull request and on every push to `main` or a module branch (job
-`lint-and-test`). The `Reproduce` workflow then runs `scripts/reproduce.py --no-rbi-check` on fresh
-Linux, Windows and macOS machines and compares every result with `data/reproduce_baseline.json`.
+`lint-and-test`), and also measures test coverage: the log lists the lines no test runs, and the total
+appears as a notice on the run's page. There is no minimum yet. The `Reproduce` workflow then runs
+`scripts/reproduce.py --no-rbi-check` on fresh Linux, Windows and macOS machines and compares every
+result with `data/reproduce_baseline.json`.
 Both are free for a public repository and need no API key. The heavy runs happen there; run
 `make check` locally before every commit.
 

@@ -218,6 +218,7 @@ def test_the_parse_step_notices_one_different_document(script, monkeypatch):
         assert ("✓ same" in run.console.export_text()) is bool(matching)
 
 
+@pytest.mark.integration
 def test_the_whole_run_returns_0_only_if_everything_is_the_same(script, monkeypatch, tmp_path):
     def step(value):
         return script.Step("s", "M9", "A step", "what", "why", (Fact("n", "n"),), lambda run: value)
@@ -280,6 +281,7 @@ def test_a_step_that_always_needs_a_key_asks_at_the_start(script, monkeypatch):
     assert "Using the key given at the start" in run.console.export_text()
 
 
+@pytest.mark.integration
 def test_without_a_key_the_free_steps_still_run_and_the_paid_ones_do_not(
     script, monkeypatch, tmp_path
 ):
@@ -364,6 +366,7 @@ def test_rbi_is_not_contacted_with_no_rbi_check(script, monkeypatch):
     assert commands == ["scripts/download_corpus.py"]
 
 
+@pytest.mark.integration
 def test_github_gets_a_markdown_summary_with_every_difference(script, monkeypatch, tmp_path):
     def step(key, value):
         return script.Step(key, "M9", key.title(), "w", "y", (Fact("n", "pages"),), lambda r: value)
@@ -400,6 +403,7 @@ def test_a_new_test_needs_no_new_baseline_but_a_skipped_one_fails(script, monkey
     assert [row.label for row in rows if row.verdict == "different"] == ["unit tests skipped"]
 
 
+@pytest.mark.integration
 def test_github_annotations_carry_the_verdict(script, monkeypatch, tmp_path, capsys):
     def step(key, value):
         return script.Step(key, "M9", key.title(), "w", "y", (Fact("n", "pages"),), lambda r: value)
