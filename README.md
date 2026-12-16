@@ -269,8 +269,10 @@ names a page and a quote, not a chunk, so it still holds when later modules spli
 **Who made it.** Claude Haiku 5.5 drafted 108 candidates from sampled pages ($0.0607 in all).
 Claude Opus 5.5 checked each one against its PDF page, kept 45, and wrote the 5 unanswerable
 questions: banking questions the directions don't answer, to see whether a system says so instead of
-inventing an answer. No banking expert checked the set. Each answer is RBI's own text, so you can
-check any question yourself: open `data/raw/<doc_id>.pdf` at the page and find the quote.
+inventing an answer. The owner then spot-checked the 15 test questions on 2026-12-16: each quote
+found on its PDF page, each answer matching it, all correct (`data/golden/spot_check.jsonl`). No
+banking expert checked the set. Each answer is RBI's own text, so you can check any question
+yourself: open `data/raw/<doc_id>.pdf` at the page and find the quote.
 [`m3-golden-set.md`](docs/results/m3-golden-set.md) gives the counts, the cost, why drafts were
 rejected, and the set's limits.
 
