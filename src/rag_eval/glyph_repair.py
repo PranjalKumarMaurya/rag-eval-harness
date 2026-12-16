@@ -72,9 +72,10 @@ def corrected_map(cmap: str) -> str:
 def _correct_fonts(doc: pymupdf.Document, pages: Sequence[int]) -> int:
     """An open PDF and 1-based page numbers -> how many math fonts were corrected, in memory only.
 
-    Two kinds of font are left as they are, and their pages stay damaged: one with another number of
-    glyphs, which is another version and would make the table wrong, and one whose map has glyph
-    ranges, which corrected_map does not read. The corpus has neither.
+    Three kinds of font are left as they are, and their pages stay damaged, so they go on to vision:
+    one with another number of glyphs, which is another version and would make the table wrong; one
+    whose ToUnicode entry is not a stream, so there is no map to read; and one whose map has glyph
+    ranges, which corrected_map does not read. The corpus has none of them.
     """
     fonts = {font[0]: font for page in pages for font in doc.get_page_fonts(page - 1)}
     corrected = 0
@@ -87,9 +88,10 @@ def _correct_fonts(doc: pymupdf.Document, pages: Sequence[int]) -> int:
         if pymupdf.Font(fontbuffer=font_file).glyph_count != GLYPH_COUNT:
             continue
         stream = int(reference.split()[0])
-        # xref_stream gives None for an object that is not a stream. A ToUnicode entry is always a
-        # stream in the corpus; handling None would change behaviour, so it is left to fail here.
-        cmap = doc.xref_stream(stream).decode("latin-1")  # pyright: ignore[reportOptionalMemberAccess]
+        content = doc.xref_stream(stream)  # None if the object is not a stream
+        if content is None:
+            continue
+        cmap = content.decode("latin-1")
         if "beginbfrange" in cmap:
             continue
         doc.update_stream(stream, corrected_map(cmap).encode("latin-1"))

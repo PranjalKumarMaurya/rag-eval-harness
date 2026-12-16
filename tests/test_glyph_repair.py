@@ -143,6 +143,36 @@ def test_another_version_of_the_font_is_left_alone(monkeypatch):
     assert after == before and found == []
 
 
+def map_not_a_stream(content: bytes) -> bytes:
+    """A PDF from make_document -> the same with its formula font's ToUnicode on a plain object."""
+    with pymupdf.open(stream=content, filetype="pdf") as doc:
+        font = next(font[0] for font in doc.get_page_fonts(0) if "Nimbus" in font[3])
+        other = doc.get_new_xref()
+        doc.update_object(other, "<< /Kind /NotAStream >>")
+        doc.xref_set_key(font, "ToUnicode", f"{other} 0 R")
+        return doc.tobytes()
+
+
+def test_a_font_map_that_is_not_a_stream_is_left_alone():
+    content = map_not_a_stream(make_document("inline")[1])
+    assert glyph_repair.glyph_markdown(content, [1]) == {}  # nothing corrected, nothing raised
+
+
+@pytest.mark.integration
+@pytest.mark.slow
+def test_a_page_whose_font_map_is_not_a_stream_goes_on_to_vision(tmp_path):
+    # Parsed with the damaged map, so the page is pending; the rung then meets a map it can't read.
+    # (A PDF parsed with no readable map at all loses the formula's letters without a damage mark.)
+    document, content = make_document("inline")
+    before = parse_document(document, content)
+    assert before.records[0].pending
+    unreadable = map_not_a_stream(content)
+    [after], found = repair_by_glyphs([before], lambda _: unreadable)
+    assert after == before and found == []
+    cache = VisionCache(tmp_path / "none.jsonl")
+    assert estimate([after], cache, lambda _: unreadable).pages_to_send == 1
+
+
 def test_corrected_map_uses_the_table_and_undoubles_the_rest():
     letter, other = next(iter(TABLE)), 0x0FFF
     doubled = "\U0001d465\U0001d465".encode("utf-16-be").hex()
