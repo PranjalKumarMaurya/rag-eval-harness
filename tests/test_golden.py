@@ -4,6 +4,7 @@ import dataclasses
 import json
 from collections import Counter
 from datetime import date
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -1104,3 +1105,14 @@ def test_rejection_reasons_are_grouped_by_kind():
         "not a multi question"
     )
     assert golden.rejection_reason("") == "no reason given"
+
+
+# --- the committed golden set ----------------------------------------------------------------
+
+
+def test_the_committed_golden_set_keeps_every_rule_and_its_lock():
+    # Its quotes are found on their pages by the reproduce step: CI's unit tests have no pages.
+    folder = Path(__file__).resolve().parents[1] / "data" / "golden"
+    items = read_golden(folder / "golden.jsonl")
+    assert check_set(items) == []
+    assert lock_digest(items) == read_lock(folder / "test.lock")
