@@ -619,7 +619,8 @@ def test_references_link_paragraphs_ranges_sections_footnotes_and_other_directio
             "2. As in paragraph 2 of Annex II, not paragraph 9 of the Basel framework.\n\n"
             f"3. Lead\n\n- (1) one\n\n- (2) {long_text(MAX_CHARS)} See sub-paragraph (1).\n\n"
             "4. Under Section 35A of the Made-up Act, 1949 and circular DOR.ABC.12/2025 dated "
-            "January 1, 2025.<sup>1</sup>\n\n> 1 A made-up note\n",
+            "January 1, 2025.<sup>1</sup> And a bold one.<sup>**2**</sup>\n\n"
+            "> 1 A made-up note\n\n> 2 Another made-up note\n",
             "5. See paragraph 1 of the Reserve Bank of India (Commercial Banks - Invented Matters) "
             f"Directions, 2026, and {TITLE}, and the {AMENDMENT}.\n\n"
             "## **Annex II**\n\nForm text.\n",
@@ -652,6 +653,12 @@ def test_references_link_paragraphs_ranges_sections_footnotes_and_other_directio
     assert five.refs_unresolved == (
         "Reserve Bank of India (Commercial Banks - Invented Matters) Amendment Directions",
     )
+
+
+def test_a_bold_footnote_marker_links_too():
+    units = structure_units(["1. A made-up rule.<sup>**3**</sup>\n\n> 3 A made-up note\n"])
+    assert [unit.kind for unit in units] == ["paragraph", "footnote"]
+    assert units[0].refs == (units[1].unit_id,)
 
 
 def test_unresolved_and_self_references():

@@ -72,7 +72,7 @@ _SECTION_LABEL = re.compile(
     r"^(chapter|annex(?:ure)?|appendix|schedule|part)\s*[-–—:]?\s*([IVXLC]+|\d+|[A-Z])\b", re.I
 )
 _FOOTNOTE_NUMBER = re.compile(r"^\s*>?\s*_?(\d{1,3}|[ivx]{1,5})(?=[\s_A-Z]|$)")
-_MARKER = re.compile(r"<sup>(\d{1,3}|[ivx]{1,5})</sup>")
+_MARKER = re.compile(r"<sup>(?:\*\*)?(\d{1,3}|[ivx]{1,5})(?:\*\*)?</sup>")  # also <sup>**4**</sup>
 
 
 @dataclass(frozen=True)

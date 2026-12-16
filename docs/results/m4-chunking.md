@@ -23,9 +23,9 @@ Made by `uv run python scripts/chunk_corpus.py --report`. The units are in `data
 | golden quotes in one section | 72/72 | 72/72 | 68/72 |
 | median unit (characters) | 391 | 1,663 | 1,798 |
 | cuts inside a sentence | 0 | 0 | 1,940 |
-| references resolved (paragraph, annex, footnote …) | 2,060/2,166 | not read | not read |
+| references resolved (paragraph, annex, footnote …) | 2,079/2,185 | not read | not read |
 | units under 100 characters | 577 | 0 | 1 |
-| units.jsonl SHA-256 (first 16) | `6dd2befceac83363` | `e600975ffbf09484` | `f9eaef1bc5e0621c` |
+| units.jsonl SHA-256 (first 16) | `2480a52da3fbe62d` | `e600975ffbf09484` | `f9eaef1bc5e0621c` |
 
 ## Golden quote containment
 
@@ -178,12 +178,12 @@ Only the structure strategy reads references. *linked*: to the units or section 
 | paragraph | paragraph N, paragraphs N to M | 1,299 | 42 | 0 | 48 |
 | sub-paragraph | sub-paragraph (iii), clause (b) | 32 | 16 | 0 | 105 |
 | section | Annex II, Chapter IV, Part A | 550 | 48 | 0 | 0 |
-| footnote | a footnote marker in the text | 179 | 0 | 0 | 0 |
+| footnote | a footnote marker in the text | 198 | 0 | 0 | 0 |
 | title | a direction named by its title | 0 | 304 | 431 | 35 |
 | act | a section of an Act | 0 | 281 | 0 | 0 |
 | circular | a circular by number | 0 | 55 | 0 | 0 |
 
-References to a paragraph, sub-paragraph, annex, chapter or footnote: 2,060 of 2,166 resolved (95.1%). Stored per unit, without repeats: 3,590 `refs`, 679 `refs_unresolved`, 400 `refs_documents`.
+References to a paragraph, sub-paragraph, annex, chapter or footnote: 2,079 of 2,185 resolved (95.1%). Stored per unit, without repeats: 3,611 `refs`, 679 `refs_unresolved`, 400 `refs_documents`.
 
 ## Paths between the evidence of multi questions
 
