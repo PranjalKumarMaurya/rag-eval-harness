@@ -36,6 +36,7 @@ from rag_eval.golden import (
     edit,
     estimate_drafts,
     finalize,
+    golden_report,
     highlighted,
     item_problems,
     jaccard,
@@ -44,6 +45,8 @@ from rag_eval.golden import (
     near_duplicates,
     next_owner_id,
     normalise,
+    overlap_histogram,
+    overlap_rows,
     plan_tasks,
     read_candidates,
     read_decisions,
@@ -54,11 +57,12 @@ from rag_eval.golden import (
     relock,
     review,
     search_pages,
+    wording_overlap,
     write_golden,
     write_lock,
     write_tasks,
 )
-from rag_eval.llm import ProviderError, ProviderResult, TextOutput
+from rag_eval.llm import CallRecord, ProviderError, ProviderResult, TextOutput
 from rag_eval.parsing import PageRecord
 
 QUOTE = "A bank shall report each large exposure to its board every quarter."
@@ -938,3 +942,99 @@ def test_relock_follows_a_deliberate_change_and_refuses_a_broken_set(tmp_path):
     digest, problems = relock(golden_path, lock_path)
     assert (digest, problems) == ("", ["id d001 is used 2 times"])
     assert read_lock(lock_path) == lock_digest(changed)
+
+
+# --- the report ------------------------------------------------------------------------------
+
+
+def test_wording_overlap_is_the_share_of_question_words_in_the_quotes():
+    quote = "Banks shall report large exposures to the board every quarter."
+    item = make_item("d101", evidence=(("rbi-90001", 3, quote),))
+    question = "How often do banks report large exposures to their board?"  # often: not quoted
+    assert content_words(question) == {"often", "bank", "report", "large", "exposure", "board"}
+    assert wording_overlap(item.model_copy(update={"question": question})) == pytest.approx(5 / 6)
+    copied = item.model_copy(update={"question": "Banks shall report large exposures when?"})
+    assert wording_overlap(copied) == 1.0
+    unanswerable = make_item("o001", "unanswerable", ())
+    assert wording_overlap(unanswerable) is None
+
+
+def test_the_overlap_table_gives_quartiles_and_the_share_under_a_half():
+    quote = "alpha beta gamma delta epsilon zeta eta theta iota kappa"  # no stopwords
+    questions = ["alpha beta", "alpha zulu", "alpha yankee xray whisky", "victor uniform"]
+    items = [
+        make_item(f"d10{n}", evidence=(("rbi-90001", 3, quote),), question=question)
+        for n, question in enumerate(questions)
+    ]  # overlaps 1.0, 0.5, 0.25, 0.0
+    assert overlap_rows(items)[0] == [
+        "all",
+        4,
+        "0.00",
+        "0.19",
+        "0.38",
+        "0.62",
+        "1.00",
+        "2 of 4 (50%)",
+    ]
+    assert overlap_rows(items[:1]) == [
+        ["all", 1, *["1.00"] * 5, "0 of 1 (0%)"],
+        ["lookup", 1, *["1.00"] * 5, "0 of 1 (0%)"],
+    ]
+    histogram = dict(overlap_histogram(items))
+    assert (histogram["[0.0, 0.1)"], histogram["[0.2, 0.3)"], histogram["[0.5, 0.6)"]) == (1, 1, 1)
+    assert histogram["[0.9, 1.0]"] == 1 and sum(histogram.values()) == 4
+
+
+def call(status: str, cost: float) -> CallRecord:
+    return CallRecord(
+        run_id="m3-draft-test",
+        provider="anthropic",
+        model=DRAFT_MODEL,
+        input_tokens=2_000,
+        output_tokens=800,
+        cost_usd=cost,
+        latency_ms=1,
+        status=status,  # type: ignore[arg-type]
+        timestamp="2026-12-16T00:00:00Z",
+    )
+
+
+def test_the_report_counts_the_set_the_drafts_and_the_review():
+    items = valid_set()
+    drafts = [candidate(make_item(f"d10{n}")) for n in range(1, 6)]
+    drafts.append(
+        drafts[0].model_copy(
+            update={
+                "task": drafts[0].task.model_copy(update={"id": "d106"}),
+                "problems": ("quote 1 is not on rbi-90001 p3",),
+            }
+        )
+    )
+    drafts.append(
+        drafts[0].model_copy(
+            update={"task": drafts[0].task.model_copy(update={"id": "d107"}), "item": None}
+        )
+    )
+    decisions = {
+        "d101": Decision(id="d101", action="accept", item=items[0], on=TODAY),
+        "d102": Decision(id="d102", action="accept", item=items[1], edited=True, on=TODAY),
+        "d103": Decision(id="d103", action="reject", reason=CHECKLIST[1], on=TODAY),
+        "d104": Decision(id="d104", action="reject", reason="too easy", on=TODAY),
+        "o001": Decision(id="o001", action="add", item=items[-1], on=TODAY),
+    }
+    calls = [call("ok", 0.001)] * 7 + [call("error", 0.0)]
+    page = golden_report(items, drafts, decisions, calls, "abc123")
+    assert page == golden_report(items, drafts, decisions, calls, "abc123")
+    assert "| lookup | 8 | 4 | 12 |" in page and "| **total** | 35 | 15 | 50 |" in page
+    assert "Multi questions: 6 join two sections of one document" in page
+    assert "25 documents are cited" in page and "| rbi-90001 |" in page
+    assert "| 8 | 1 | 16,000 | 6,400 | 0.0070 |" in page
+    assert (
+        "Tasks drafted: 7; with a draft: 6; without one (refused, cut off or unreadable): 1" in page
+    )
+    assert "Drafts with a quote not on its page: 1 of 6 (17%)" in page
+    assert "| 6 | 1 | 1 | 2 | 2 |" in page  # kept as drafted, after an edit, rejected, not reviewed
+    assert f"| {CHECKLIST[1]} | 1 |" in page and "| other reason | 1 |" in page
+    assert "Questions the owner wrote: 1 (1 unanswerable)." in page
+    assert "| all | 45 |" in page  # the 5 unanswerable items have no overlap
+    assert "abc123" in page and "2026" not in page

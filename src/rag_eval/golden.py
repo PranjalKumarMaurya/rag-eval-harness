@@ -11,6 +11,7 @@ import json
 import math
 import random
 import re
+import statistics
 import unicodedata
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
@@ -28,6 +29,7 @@ from rag_eval.llm import (
     BudgetedClient,
     BudgetExceeded,
     BudgetGuard,
+    CallRecord,
     Ledger,
     ProviderError,
     TextOutput,
@@ -139,6 +141,20 @@ def content_words(text: str) -> set[str]:
             word = word[:-1]
         words.add(word)
     return words
+
+
+def wording_overlap(item: GoldenItem) -> float | None:
+    """An item -> the share of its question's content words found in its quotes' content words.
+
+    1.0 means every content word of the question is in the quotes (the wording was copied); a
+    question in the banker's own words scores low. None for an item with no quotes, or a
+    question with no content words.
+    """
+    question = content_words(item.question)
+    if not item.evidence or not question:
+        return None
+    quoted = content_words(" ".join(evidence.quote for evidence in item.evidence))
+    return len(question & quoted) / len(question)
 
 
 def jaccard(first: set[str], second: set[str]) -> float:
@@ -977,11 +993,9 @@ def describe(
         lines.append(
             f"  {mark} quote {number}, {evidence.doc_id} p{evidence.page}: {escape(evidence.quote)}"
         )
-    words = content_words(" ".join(e.quote for e in item.evidence))
-    question_words = content_words(item.question)
-    if item.evidence and question_words:
-        overlap = len(question_words & words) / len(question_words)
+    if (overlap := wording_overlap(item)) is not None:
         lines.append(f"  Wording overlap with its quotes: {overlap:.2f}")
+    question_words = content_words(item.question)
     for other in kept:
         overlap = jaccard(content_words(other.question), question_words)
         if overlap > NEAR_DUPLICATE:
@@ -1281,3 +1295,214 @@ def relock(golden_path: Path, lock_path: Path) -> tuple[str, list[str]]:
     items = read_golden(golden_path)
     problems = check_set(items)
     return ("" if problems else write_lock(items, lock_path)), problems
+
+
+# --- the report --------------------------------------------------------------------------------
+
+LOW_OVERLAP = 0.5  # the report counts questions below this share of words found in their quotes
+
+
+def _table(header: list[str], rows: Iterable[Iterable[object]]) -> list[str]:
+    """A header and rows -> the lines of a Markdown table."""
+    lines = ["| " + " | ".join(header) + " |", "| " + " | ".join("---" for _ in header) + " |"]
+    lines += ["| " + " | ".join(str(cell) for cell in row) + " |" for row in rows]
+    return lines
+
+
+def _share(part: int, whole: int) -> str:
+    """Counts -> "part of whole (percent)"."""
+    return f"{part} of {whole} ({part / whole:.0%})" if whole else "0 of 0"
+
+
+def overlap_rows(items: list[GoldenItem]) -> list[list[object]]:
+    """Items -> the overlap table's rows: all items, then each type with quotes.
+
+    Each row: label, questions, min, lower quartile, median, upper quartile, max, share under
+    LOW_OVERLAP.
+    """
+    groups = [("all", items)] + [
+        (kind, [item for item in items if item.type == kind])
+        for kind in QUOTAS
+        if kind != "unanswerable"
+    ]
+    rows: list[list[object]] = []
+    for label, group in groups:
+        values = sorted(v for item in group if (v := wording_overlap(item)) is not None)
+        if not values:
+            continue
+        quartiles = statistics.quantiles(values, n=4, method="inclusive") if len(values) > 1 else []
+        low, median, high = quartiles or [values[0]] * 3
+        under = sum(value < LOW_OVERLAP for value in values)
+        cells = [values[0], low, median, high, values[-1]]
+        rows.append([label, len(values), *(f"{v:.2f}" for v in cells), _share(under, len(values))])
+    return rows
+
+
+def overlap_histogram(items: list[GoldenItem]) -> list[list[object]]:
+    """Items -> rows of the overlap histogram: bins of 0.1, the last one holding 1.0."""
+    values = [v for item in items if (v := wording_overlap(item)) is not None]
+    counts = Counter(min(int(value * 10), 9) for value in values)
+    rows: list[list[object]] = []
+    for low in range(10):
+        bracket = "]" if low == 9 else ")"
+        rows.append([f"[{low / 10:.1f}, {(low + 1) / 10:.1f}{bracket}", counts[low]])
+    return rows
+
+
+def golden_report(
+    items: list[GoldenItem],
+    candidates: list[Candidate],
+    decisions: Mapping[str, Decision],
+    calls: list[CallRecord],
+    lock: str,
+) -> str:
+    """The golden set, the drafts, the review decisions and the draft calls -> the results page.
+
+    Markdown, with no date in it, so the same inputs give the same page.
+    """
+    lines = [
+        "# M3 golden set",
+        "",
+        f"`data/golden/golden.jsonl` holds {len(items)} questions about the Reserve Bank of "
+        "India's Master Directions for commercial banks. Each answerable question gives its "
+        "evidence as (document, page, exact quote); the quotes are RBI's text, copied from the "
+        "parsed pages. Claude Haiku drafted candidates, the owner checked each against its page "
+        "and kept, edited "
+        "or rejected it, and wrote the unanswerable questions after searching the pages.",
+        "",
+        f"Test split lock (SHA-256 of the test items): `{lock}`",
+        "",
+        "## Questions by type and split",
+        "",
+    ]
+    rows = []
+    for kind in QUOTAS:
+        of_kind = [item for item in items if item.type == kind]
+        dev = sum(item.split == "dev" for item in of_kind)
+        rows.append([kind, dev, len(of_kind) - dev, len(of_kind)])
+    dev = sum(item.split == "dev" for item in items)
+    rows.append(["**total**", dev, len(items) - dev, len(items)])
+    lines += _table(["type", "dev", "test", "total"], rows)
+
+    multi = [item for item in items if item.type == "multi"]
+    across = sum(len(item.documents) >= 2 for item in multi)
+    lines += [
+        "",
+        f"Multi questions: {len(multi) - across} join two sections of one document (at least "
+        f"two pages apart), {across} join two documents.",
+        "",
+        "## Questions by document",
+        "",
+    ]
+    per_document = Counter(document for item in items for document in item.documents)
+    in_test = Counter(
+        document for item in items if item.split == "test" for document in item.documents
+    )
+    lines.append(
+        f"{len(per_document)} documents are cited; a question counts once for each document it "
+        f"cites, so the column adds up to more than {len(items)}."
+    )
+    lines.append("")
+    lines += _table(
+        ["document", "questions", "in test"],
+        [
+            [document, per_document[document], in_test[document]]
+            for document in sorted(per_document)
+        ],
+    )
+
+    drafted = [candidate for candidate in candidates if candidate.item is not None]
+    problems = [candidate for candidate in drafted if candidate.problems]
+    quote_missing = [
+        candidate
+        for candidate in drafted
+        if any(
+            "is not on" in problem or "was not given" in problem for problem in candidate.problems
+        )
+    ]
+    ok = [call for call in calls if call.status == "ok"]
+    prompt_versions = sorted({candidate.prompt_version for candidate in candidates})
+    models = sorted({candidate.model for candidate in candidates})
+    lines += [
+        "",
+        "## Drafting",
+        "",
+        f"Model {', '.join(models) or 'none'}, prompt {', '.join(prompt_versions) or 'none'}.",
+        "",
+    ]
+    lines += _table(
+        ["calls", "failed calls", "input tokens", "output tokens", "cost (USD)"],
+        [
+            [
+                len(calls),
+                len(calls) - len(ok),
+                f"{sum(c.input_tokens for c in calls):,}",
+                f"{sum(c.output_tokens for c in calls):,}",
+                f"{sum(c.cost_usd for c in calls):.4f}",
+            ]
+        ],
+    )
+    lines += [
+        "",
+        f"- Tasks drafted: {len(candidates)}; with a draft: {len(drafted)}; without one "
+        f"(refused, cut off or unreadable): {len(candidates) - len(drafted)}",
+        f"- Drafts breaking a rule when they arrived: {_share(len(problems), len(drafted))}",
+        f"- Drafts with a quote not on its page: {_share(len(quote_missing), len(drafted))}",
+        "",
+        "## Review",
+        "",
+    ]
+    reviewed = [decisions[c.task.id] for c in drafted if c.task.id in decisions]
+    accepted = [d for d in reviewed if d.action == "accept"]
+    edited = sum(d.edited for d in accepted)
+    rejected = [d for d in reviewed if d.action == "reject"]
+    added = [d for d in decisions.values() if d.action == "add"]
+    lines += _table(
+        ["drafts", "kept as drafted", "kept after an edit", "rejected", "not reviewed"],
+        [
+            [
+                len(drafted),
+                len(accepted) - edited,
+                edited,
+                len(rejected),
+                len(drafted) - len(reviewed),
+            ]
+        ],
+    )
+    reasons = Counter(d.reason if d.reason in CHECKLIST else "other reason" for d in rejected)
+    lines += ["", "Rejections by the checklist question answered no:", ""]
+    lines += _table(
+        ["question", "rejected"],
+        [[question, reasons[question]] for question in CHECKLIST]
+        + [["other reason", reasons["other reason"]]],
+    )
+    lines += [
+        "",
+        f"Questions the owner wrote: {len(added)} "
+        f"({sum(not (d.item and d.item.answerable) for d in added)} unanswerable).",
+        "",
+        "## Wording overlap",
+        "",
+        "For each answerable question: the share of its content words (lower case, stopwords "
+        "removed, a final s dropped) that appear among the content words of its quotes. 1.0 means "
+        "every word of the question is in the quotes, so a retriever matching words would find "
+        "them easily; a question asked in a banker's own words scores lower. Unanswerable "
+        "questions have no quotes and are left out.",
+        "",
+    ]
+    lines += _table(
+        [
+            "type",
+            "questions",
+            "min",
+            "lower quartile",
+            "median",
+            "upper quartile",
+            "max",
+            "under 0.5",
+        ],
+        overlap_rows(items),
+    )
+    lines += ["", "Distribution, all answerable questions:", ""]
+    lines += _table(["overlap", "questions"], overlap_histogram(items))
+    return "\n".join(lines) + "\n"

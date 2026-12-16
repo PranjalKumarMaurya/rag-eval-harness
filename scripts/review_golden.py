@@ -4,6 +4,7 @@
     uv run python scripts/review_golden.py add        # write a question yourself (unanswerable)
     uv run python scripts/review_golden.py finalize   # check everything, split, write the set
     uv run python scripts/review_golden.py lock       # after changing the test split on purpose
+    uv run python scripts/review_golden.py report     # write docs/results/m3-golden-set.md
 
 Decisions go to runs/golden/review.jsonl as they are made, so review resumes where it stopped;
 deleting a line there undoes that decision. finalize writes data/golden/golden.jsonl and
@@ -21,11 +22,16 @@ from rag_eval.golden import (
     Terminal,
     add,
     finalize,
+    golden_report,
     read_candidates,
+    read_decisions,
+    read_golden,
+    read_lock,
     read_pages,
     relock,
     review,
 )
+from rag_eval.llm import Ledger
 
 ROOT = Path(__file__).resolve().parents[1]
 PAGES = ROOT / "data" / "parsed" / "pages.jsonl"
@@ -34,19 +40,30 @@ CANDIDATES = ROOT / "runs" / "golden" / "candidates.jsonl"
 DECISIONS = ROOT / "runs" / "golden" / "review.jsonl"
 GOLDEN = ROOT / "data" / "golden" / "golden.jsonl"
 LOCK = ROOT / "data" / "golden" / "test.lock"
+REPORT = ROOT / "docs" / "results" / "m3-golden-set.md"
 
 
 def main() -> int:
     """Run the subcommand; return the exit code."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("command", choices=["review", "add", "finalize", "lock"])
+    parser.add_argument("command", choices=["review", "add", "finalize", "lock", "report"])
     args = parser.parse_args()
     console = Console(highlight=False)
 
+    if args.command in ("lock", "report") and not GOLDEN.exists():
+        print("data/golden/golden.jsonl is missing: run finalize first.", file=sys.stderr)
+        return 1
+    if args.command == "report":
+        candidates = read_candidates(CANDIDATES)
+        ledger = Ledger(ROOT / "runs")
+        run_ids = sorted({candidate.run_id for candidate in candidates})
+        calls = [call for run_id in run_ids for call in ledger.run_records(run_id)]
+        items, decisions = read_golden(GOLDEN), read_decisions(DECISIONS)
+        page = golden_report(items, candidates, decisions, calls, read_lock(LOCK))
+        REPORT.write_text(page, encoding="utf-8")
+        print(f"Wrote {REPORT.relative_to(ROOT)}")
+        return 0
     if args.command == "lock":
-        if not GOLDEN.exists():
-            print("data/golden/golden.jsonl is missing: run finalize first.", file=sys.stderr)
-            return 1
         digest, problems = relock(GOLDEN, LOCK)
         for problem in problems:
             print(problem)
