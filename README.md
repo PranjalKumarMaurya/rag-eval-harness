@@ -370,9 +370,8 @@ Show me how this repo cuts the RBI directions into chunks. Read "Chunking" in RE
 data/parsed/pages.jsonl is missing, tell me to run the reproduce script first (it parses the PDFs)
 and stop. Otherwise run `uv run python scripts/chunk_corpus.py` (free, no API). Pick 5 units from
 data/chunks/structure/units.jsonl at random. For each, open data/raw/<doc_id>.pdf at page_start
-and tell me
-whether the unit's text is on that page and whether its context names the right chapter and
-paragraph. Don't change any file, don't read .env, and make no paid API call.
+and tell me whether the unit's text is on that page and whether its context names the right
+chapter and paragraph. Don't change any file, don't read .env, and make no paid API call.
 ```
 
 ## Checks
