@@ -237,7 +237,7 @@ class Integrity:
     lines_cut: int = 0  # boundaries that fall inside a line
     rows_cut: int = 0  # … inside a table row
     math_cut: int = 0  # boundaries inside a $$ block
-    tables_split: int = 0  # boundaries between two rows of one table
+    tables_split: int = 0  # boundaries between two rows of one table (not of a contents page)
     headers_repeated: int = 0  # … where the later part starts with the table's header again
     field_problems: Counter[str] = field(default_factory=Counter)
 
@@ -305,7 +305,11 @@ def integrity(
             if start != line_start:
                 result.lines_cut += 1
                 result.rows_cut += is_table_row(line)
-            elif is_table_row(line) and line_start and is_table_row(_line_before(text, start)):
+            elif (
+                is_table_row(line)
+                and is_table_row(_line_before(text, start))
+                and unit.kind != "contents"  # a contents page is a unit, page by page
+            ):
                 result.tables_split += 1
                 result.headers_repeated += unit.copied_chars > 0
             result.math_cut += any(a < start < b for a, b in math_ranges)

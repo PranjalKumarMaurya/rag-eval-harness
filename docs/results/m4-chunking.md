@@ -89,7 +89,7 @@ A document comes back whole if its units, joined (without the table headers they
 
 ## Integrity
 
-Where the cuts fall, and whether every unit's citation fields hold: document id, title and URL as on its pages, page range equal to its spans, spans inside their pages, context starting with the title, characters, tokens and SHA-256 matching the text, and every edge pointing at a unit or section that exists.
+Where the cuts fall, and whether every unit's citation fields hold: document id, title and URL as on its pages, page range equal to its spans, spans inside their pages, context starting with the title, characters, tokens and SHA-256 matching the text, and every edge pointing at a unit or section that exists. A contents page is a unit of its own, so the break between two contents pages is not counted as a table split.
 
 |  | structure | recursive | fixed |
 | --- | --- | --- | --- |
@@ -97,7 +97,7 @@ Where the cuts fall, and whether every unit's citation fields hold: document id,
 | … inside a line | 0 | 0 | 2,501 |
 | … inside a table row | 0 | 0 | 392 |
 | … inside a $$ block | 0 | 0 | 0 |
-| … between two rows of a table | 319 | 332 | 114 |
+| … between two rows of a table | 263 | 284 | 108 |
 | … … with the header repeated | 263 | 0 | 0 |
 | units with a citation field wrong | 0 | 0 | 0 |
 

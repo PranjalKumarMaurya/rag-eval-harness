@@ -226,7 +226,8 @@ def _integrity(measures: Sequence[Measures]) -> list[str]:
         "Where the cuts fall, and whether every unit's citation fields hold: document id, title "
         "and URL as on its pages, page range equal to its spans, spans inside their pages, "
         "context starting with the title, characters, tokens and SHA-256 matching the text, and "
-        "every edge pointing at a unit or section that exists.",
+        "every edge pointing at a unit or section that exists. A contents page is a unit of "
+        "its own, so the break between two contents pages is not counted as a table split.",
         "",
         *_table(["", *(m.strategy for m in measures)], rows),
         "",
