@@ -138,7 +138,7 @@ Distribution, all answerable questions:
 ## Limits, and what the later modules do about them
 
 - **Size.** A share measured on 50 questions is uncertain by about ±14 percentage points (95 per cent, at a share near one half); on the 15 test questions, by about ±25. Results from M4 on carry confidence intervals, and the set grows if a comparison needs it.
-- **Who checked it.** Models wrote the questions and a model checked them against the PDFs; no banking expert did. The owner then spot-checked the 15 test questions the same way: each quote found on its PDF page, each answer matching it. Each answer is RBI's own text, so anyone can check one by finding its quote on the PDF page.
+- **Who checked it.** Models wrote the questions and a model checked them against the PDFs; no banking expert did. The owner then spot-checked the 15 test questions (PDF page, quote found, answer matches): all correct. Each answer is RBI's own text, so anyone can check one by finding its quote on the PDF page.
 - **Rules repeat.** RBI states some rules in more than one direction, or twice in one. Retrieval is scored on the quote's text wherever it is found, not only on the page given.
 - **Rules in force now and from April 1, 2027 sit side by side** (for example rbi-13399 and rbi-13159). Questions whose answer could differ name their direction; an answer taken from the other direction is wrong.
 - **Answer wording.** The answers are short and canonical. Generated answers are judged on meaning (numbers by value and unit), not by matching words.

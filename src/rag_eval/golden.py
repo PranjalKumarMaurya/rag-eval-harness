@@ -326,6 +326,39 @@ def write_golden(items: Iterable[GoldenItem], path: Path) -> None:
     path.write_text("".join(lines), encoding="utf-8")
 
 
+class SpotCheck(BaseModel):
+    """One question checked again by hand after the set was made (fields = JSON keys)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str = Field(pattern=r"^[do]\d{3}$")
+    checked_by: str = Field(min_length=1)  # "owner", or a model id
+    checked_on: date
+    method: str = Field(min_length=1)  # what was done, e.g. "PDF page, quote found, answer matches"
+    result: Literal["correct", "wrong"]
+
+
+def read_spot_checks(path: Path) -> list[SpotCheck]:
+    """Path of spot_check.jsonl -> its checks; none if the file does not exist."""
+    if not path.exists():
+        return []
+    lines = path.read_text(encoding="utf-8").split("\n")
+    return [SpotCheck.model_validate_json(line) for line in lines if line.strip()]
+
+
+def spot_check_problems(items: Iterable[GoldenItem], checks: Iterable[SpotCheck]) -> list[str]:
+    """The set and its spot checks -> each check of an id not in the set, or checked twice."""
+    known = {item.id for item in items}
+    seen: Counter[str] = Counter(check.id for check in checks)
+    problems = [
+        f"spot check of {name}, which is not in the set" for name in seen if name not in known
+    ]
+    problems += [
+        f"{name} is spot-checked {count} times" for name, count in seen.items() if count > 1
+    ]
+    return problems
+
+
 def read_pages(path: Path) -> dict[PageKey, PageRecord]:
     """Path of pages.jsonl -> each page's record by (document id, page)."""
     pages = {}
@@ -1433,17 +1466,50 @@ def overlap_histogram(items: list[GoldenItem]) -> list[list[object]]:
     return rows
 
 
+def _spot_check_lines(
+    items: list[GoldenItem], checks: Iterable[SpotCheck]
+) -> tuple[list[str], str]:
+    """The set and its spot checks -> the summary's lines, and a sentence for "Who checked it".
+
+    Checks are grouped by who, when and how. A group that covers the test split exactly is named
+    "the N test questions".
+    """
+    groups: dict[tuple[str, date, str], list[SpotCheck]] = {}
+    for check in checks:
+        groups.setdefault((check.checked_by, check.checked_on, check.method), []).append(check)
+    test = {item.id for item in items if item.split == "test"}
+    lines, sentences = [], []
+    for (by, on, method), group in groups.items():
+        who = "the owner" if by == OWNER else by
+        ids = {check.id for check in group}
+        plural = "" if len(ids) == 1 else "s"
+        which = f"the {len(ids)} test questions" if ids == test else f"{len(ids)} question{plural}"
+        right = sum(check.result == "correct" for check in group)
+        result = "all correct" if right == len(group) else f"{right} of {len(group)} correct"
+        lines.append(
+            f"- Spot-checked by {who}: {which} on {on.isoformat()} ({method}), {result}; one line "
+            "each in `data/golden/spot_check.jsonl`"
+        )
+        sentences.append(
+            f" {who[0].upper()}{who[1:]} then spot-checked {which} ({method}): {result}."
+        )
+    return lines, "".join(sentences)
+
+
 def golden_report(
     items: list[GoldenItem],
     candidates: list[Candidate],
     decisions: Mapping[str, Decision],
     calls: list[CallRecord],
     lock: str,
+    spot_checks: Iterable[SpotCheck] = (),
 ) -> str:
-    """The golden set, the drafts, the review decisions and the draft calls -> the results page.
+    """The golden set, the drafts, the review decisions, the draft calls and the spot checks ->
+    the results page.
 
-    Markdown, with no date in it, so the same inputs give the same page.
+    Markdown, with no date in it but the spot checks' own, so the same inputs give the same page.
     """
+    spot_lines, spot_sentence = _spot_check_lines(items, spot_checks)
     lines = [
         "# M3 golden set",
         "",
@@ -1456,6 +1522,7 @@ def golden_report(
         "",
         f"- Written by: {_counted(item.drafted_by for item in items)}",
         f"- Checked against the PDFs by: {_counted(str(item.verified_by) for item in items)}",
+        *spot_lines,
         f"- Test split lock (SHA-256 of the test items): `{lock}`",
         "",
         "## Questions by type and split",
@@ -1614,8 +1681,8 @@ def golden_report(
         f"the {tests} test questions, by about ±{_margin(tests):.0f}. Results from M4 on carry "
         "confidence intervals, and the set grows if a comparison needs it.",
         "- **Who checked it.** Models wrote the questions and a model checked them against the "
-        "PDFs; no banking expert did. Each answer is RBI's own text, so anyone can check one by "
-        "finding its quote on the PDF page.",
+        f"PDFs; no banking expert did.{spot_sentence} Each answer is RBI's own text, so anyone can "
+        "check one by finding its quote on the PDF page.",
         "- **Rules repeat.** RBI states some rules in more than one direction, or twice in one. "
         "Retrieval is scored on the quote's text wherever it is found, not only on the page given.",
         "- **Rules in force now and from April 1, 2027 sit side by side** (for example rbi-13399 "
