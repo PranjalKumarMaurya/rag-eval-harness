@@ -262,7 +262,9 @@ def test_the_set_rules_find_their_problems():
         "d002: no split",
         "dev split: 34 items, 35 needed",
     ]
-    assert check_set(replace(items, 1, verified_on=None)) == ["d002: not verified by the owner"]
+    assert check_set(replace(items, 1, verified_on=None)) == ["d002: not verified"]
+    assert check_set(replace(items, 1, verified_by=None)) == ["d002: not verified"]
+    assert check_set(replace(items, 1, verified_by="claude-opus-5-5")) == []
     assert check_set(replace(items, 1, type="number")) == [
         "lookup: 11 items, the quota is 12",
         "number: 11 items, the quota is 10",
@@ -1035,6 +1037,9 @@ def test_the_report_counts_the_set_the_drafts_and_the_review():
     assert "Drafts with a quote not on its page: 1 of 6 (17%)" in page
     assert "| 6 | 1 | 1 | 2 | 2 |" in page  # kept as drafted, after an edit, rejected, not reviewed
     assert f"| {CHECKLIST[1]} | 1 |" in page and "| other reason | 1 |" in page
-    assert "Questions the owner wrote: 1 (1 unanswerable)." in page
+    assert "written for the set, not drafted from a sampled page: 1 (1 unanswerable)." in page
+    assert "Decisions made by: owner (5)." in page
+    assert "- Written by: claude-haiku-5-5 (45), owner (5)" in page
+    assert "- Checked against the PDFs by: owner (50)" in page
     assert "| all | 45 |" in page  # the 5 unanswerable items have no overlap
     assert "abc123" in page and "2026" not in page

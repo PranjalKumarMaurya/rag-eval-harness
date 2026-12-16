@@ -92,12 +92,13 @@ class GoldenItem(BaseModel):
     """One question of the golden set (fields = JSON keys, in this order).
 
     split, verified_by and verified_on stay empty while the item is a draft; the committed file
-    needs all three.
+    needs all three. verified_by names who checked the item against the RBI PDF: "owner", or the
+    id of the model that did.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    id: str = Field(pattern=r"^[do]\d{3}$")  # d: drafted by a model, o: written by the owner
+    id: str = Field(pattern=r"^[do]\d{3}$")  # d: written by a model, o: written by the owner
     split: Split | None = None
     question: str
     answer: str
@@ -105,7 +106,7 @@ class GoldenItem(BaseModel):
     type: QuestionType
     evidence: tuple[Evidence, ...] = ()
     drafted_by: str = Field(min_length=1)  # a model id, or "owner"
-    verified_by: Literal["owner"] | None = None
+    verified_by: str | None = Field(default=None, min_length=1)
     verified_on: date | None = None
     notes: str = ""
 
@@ -211,8 +212,8 @@ def check_set(items: list[GoldenItem]) -> list[str]:
         problems += [f"{item.id}: {problem}" for problem in item_problems(item)]
         if item.split is None:
             problems.append(f"{item.id}: no split")
-        if item.verified_by != "owner" or item.verified_on is None:
-            problems.append(f"{item.id}: not verified by the owner")
+        if item.verified_by is None or item.verified_on is None:
+            problems.append(f"{item.id}: not verified")
     types = Counter(item.type for item in items)
     for kind, quota in QUOTAS.items():
         if types[kind] != quota:
@@ -833,6 +834,7 @@ SEARCH_HITS_SHOWN = 20
 _SEARCH_TERM = re.compile(r'"([^"]+)"|(\S+)')  # a "quoted phrase" is one term
 
 ReviewAction = Literal["accept", "reject", "add"]
+OWNER = "owner"  # drafted_by, verified_by and Decision.by for what the owner does in this tool
 
 
 class Decision(BaseModel):
@@ -846,6 +848,7 @@ class Decision(BaseModel):
     edited: bool = False
     checklist: tuple[bool, ...] = ()  # the answers given, up to the first "n"
     reason: str = ""  # why it was rejected
+    by: str = Field(default=OWNER, min_length=1)  # who decided: "owner", or a model id
     on: date
 
 
@@ -1118,7 +1121,7 @@ def review_one(
                 terminal.show(f"[red]Not accepted: {escape(failed)}[/] Edit (e) or reject (r).")
                 continue
             done = with_searches(item, searches)
-            verified = done.model_copy(update={"verified_by": "owner", "verified_on": today})
+            verified = done.model_copy(update={"verified_by": OWNER, "verified_on": today})
             return Decision(
                 id=item.id,
                 action="accept",
@@ -1217,7 +1220,7 @@ def add(
                 "answerable": kind != "unanswerable",
                 "type": kind,
                 "evidence": evidence,
-                "drafted_by": "owner",
+                "drafted_by": OWNER,
                 "notes": notes,
             }
         )
@@ -1234,7 +1237,7 @@ def add(
     if failed := failed_check(item, answers):
         terminal.show(f"[red]Not saved: {escape(failed)}[/]")
         return None
-    verified = item.model_copy(update={"verified_by": "owner", "verified_on": today})
+    verified = item.model_copy(update={"verified_by": OWNER, "verified_on": today})
     decision = Decision(id=item.id, action="add", item=verified, checklist=answers, on=today)
     append_decision(decision, decisions_path)
     terminal.show(f"Saved {item.id}. {escape(progress([*kept, verified]))}")
@@ -1309,6 +1312,12 @@ def _table(header: list[str], rows: Iterable[Iterable[object]]) -> list[str]:
     return lines
 
 
+def _counted(names: Iterable[str]) -> str:
+    """Names, repeated -> "name (count), …", most frequent first; "none" for no names."""
+    counts = Counter(names).most_common()
+    return ", ".join(f"{name} ({count})" for name, count in counts) or "none"
+
+
 def _share(part: int, whole: int) -> str:
     """Counts -> "part of whole (percent)"."""
     return f"{part} of {whole} ({part / whole:.0%})" if whole else "0 of 0"
@@ -1366,11 +1375,13 @@ def golden_report(
         f"`data/golden/golden.jsonl` holds {len(items)} questions about the Reserve Bank of "
         "India's Master Directions for commercial banks. Each answerable question gives its "
         "evidence as (document, page, exact quote); the quotes are RBI's text, copied from the "
-        "parsed pages. Claude Haiku drafted candidates, the owner checked each against its page "
-        "and kept, edited "
-        "or rejected it, and wrote the unanswerable questions after searching the pages.",
+        "parsed pages. A model drafted candidates from sampled pages; a reviewer checked each "
+        "against the RBI PDF and kept, edited or rejected it; the unanswerable questions were "
+        "written for the set and checked by searching every page.",
         "",
-        f"Test split lock (SHA-256 of the test items): `{lock}`",
+        f"- Written by: {_counted(item.drafted_by for item in items)}",
+        f"- Checked against the PDFs by: {_counted(str(item.verified_by) for item in items)}",
+        f"- Test split lock (SHA-256 of the test items): `{lock}`",
         "",
         "## Questions by type and split",
         "",
@@ -1478,7 +1489,8 @@ def golden_report(
     )
     lines += [
         "",
-        f"Questions the owner wrote: {len(added)} "
+        f"Decisions made by: {_counted(d.by for d in decisions.values())}.",
+        f"Questions written for the set, not drafted from a sampled page: {len(added)} "
         f"({sum(not (d.item and d.item.answerable) for d in added)} unanswerable).",
         "",
         "## Wording overlap",
