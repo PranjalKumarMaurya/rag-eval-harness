@@ -2,29 +2,45 @@
 
 import dataclasses
 import json
+from collections import Counter
 from datetime import date
 
 import pytest
 from pydantic import ValidationError
 
+from rag_eval import golden
 from rag_eval.golden import (
+    DRAFT_CAP_USD,
+    DRAFT_MAX_TOKENS,
+    DRAFT_MODEL,
+    DRAFT_SYSTEM,
+    PROMPT_VERSION,
     QUOTAS,
+    DraftTask,
     Evidence,
     GoldenItem,
     check_quotes,
     check_set,
     content_words,
+    draft,
+    draft_client,
+    estimate_drafts,
     item_problems,
     jaccard,
     lock_digest,
     near_duplicates,
     normalise,
+    plan_tasks,
+    read_candidates,
     read_golden,
     read_lock,
     read_pages,
+    read_tasks,
     write_golden,
     write_lock,
+    write_tasks,
 )
+from rag_eval.llm import ProviderError, ProviderResult, TextOutput
 from rag_eval.parsing import PageRecord
 
 QUOTE = "A bank shall report each large exposure to its board every quarter."
@@ -323,3 +339,291 @@ def test_pages_are_read_by_document_and_page(tmp_path):
         "".join(json.dumps(dataclasses.asdict(r)) + "\n" for r in records), encoding="utf-8"
     )
     assert read_pages(path) == {("rbi-90001", 1): records[0], ("rbi-90001", 2): records[1]}
+
+
+# --- drafting: which pages -------------------------------------------------------------------
+
+FILLER = "The regulated entity shall keep records and report them as required. " * 8  # 552 chars
+
+
+def corpus() -> dict:
+    """6 documents of 8 pages: prose, a table page, a formula page (doc 1-3), and a short page.
+
+    Words on exactly two pages are key terms: pages 2 and 6 of each document share three, and
+    page 3 of each document shares three with page 5 of the next document.
+    """
+    pages = {}
+    for d, letter in enumerate("abcdef"):
+        document = f"rbi-9000{d}"
+        previous = "abcdef"[d - 1]  # the document before, the last one for the first
+        for number in range(1, 9):
+            text = FILLER + f" pagefact{d}x{number}."
+            if number in (2, 6):
+                text += f" alpha{letter} beta{letter} gamma{letter}"
+            if number == 3:
+                text += f" cross{letter} bridge{letter} link{letter}"
+            if number == 5:
+                text += f" cross{previous} bridge{previous} link{previous}"
+            repair = "none"
+            if number == 7:
+                text += "\n\n" + TABLE
+            if number == 4 and d < 3:
+                repair = "vision"
+            if number == 8:
+                text = "A short page."
+            pages[(document, number)] = page(document, number, text, repair)
+    return pages
+
+
+@pytest.fixture
+def low_pair_weight(monkeypatch):
+    """The made-up corpus is small: three shared key terms weigh about 8, not 30."""
+    monkeypatch.setattr(golden, "MIN_PAIR_WEIGHT", 5.0)
+
+
+def test_tasks_are_drafted_from_pages_of_their_kind(low_pair_weight):
+    pages = corpus()
+    tasks = plan_tasks(pages, {"lookup": 6, "number": 6, "table": 4, "formula": 3})
+    kinds = {
+        kind: [t for t in tasks if t.kind == kind]
+        for kind in ("lookup", "number", "table", "formula")
+    }
+    assert {kind: len(found) for kind, found in kinds.items()} == {
+        "lookup": 6,
+        "number": 6,
+        "table": 4,
+        "formula": 3,
+    }
+    for task in tasks:
+        [key] = task.pages
+        assert golden.page_kind(pages[key]) == {"lookup": "prose", "number": "prose"}.get(
+            task.kind, task.kind
+        )
+        assert key[1] != 8  # short pages are never drafted from
+    assert len({key for task in tasks for key in task.pages}) == len(tasks)  # no page twice
+    assert [t.id for t in kinds["formula"]] == ["d401", "d402", "d403"]
+
+
+def test_tasks_spread_over_the_documents(low_pair_weight):
+    tasks = plan_tasks(corpus(), {"lookup": 12})
+    per_document = Counter(task.pages[0][0] for task in tasks)
+    assert sorted(per_document.values()) == [2] * 6
+
+
+def test_a_one_document_pair_is_two_sections_that_share_key_terms(low_pair_weight):
+    pages = corpus()
+    tasks = plan_tasks(pages, {"multi": 6})
+    assert len(tasks) == 6
+    for task in tasks:
+        (first_doc, first), (second_doc, second) = task.pages
+        assert first_doc == second_doc and {first, second} == {2, 6}  # the alpha/beta/gamma pages
+
+
+def test_a_two_document_pair_is_paired_by_shared_key_terms(low_pair_weight):
+    pages = corpus()
+    tasks = plan_tasks(pages, {"multi-across": 3})
+    assert [task.id for task in tasks] == ["d601", "d602", "d603"]
+    for task in tasks:
+        (first_doc, first), (second_doc, second) = task.pages
+        assert first_doc != second_doc
+        assert {first, second} == {3, 5}  # the pages that share cross/bridge/link words
+
+
+def test_no_pair_is_made_below_the_minimum_weight():
+    assert plan_tasks(corpus(), {"multi": 3, "multi-across": 3}) == []  # 8 is below 30
+
+
+def test_the_plan_is_the_same_every_time_and_grows_without_renumbering(low_pair_weight, tmp_path):
+    pages = corpus()
+    counts = {"lookup": 3, "number": 3, "table": 2, "multi": 2}
+    plan = plan_tasks(pages, counts)
+    assert plan_tasks(pages, counts) == plan
+    path = tmp_path / "tasks.jsonl"
+    write_tasks(plan, path)
+    assert read_tasks(path) == plan
+    grown = plan_tasks(pages, counts | {"lookup": 5}, existing=read_tasks(path))
+    assert grown[: len(plan)] == plan
+    assert [task.id for task in grown[len(plan) :]] == ["d104", "d105"]
+    used = [key for task in grown for key in task.pages]
+    assert len(used) == len(set(used))
+
+
+# --- drafting: the calls ---------------------------------------------------------------------
+
+DRAFT_PAGE = ("rbi-90001", 3)
+REPLY = {
+    "question": "How often must a scheduled commercial bank tell its board about big exposures?",
+    "answer": "Every quarter",
+    "evidence": [{"document_id": "rbi-90001", "page": 3, "quote": QUOTE}],
+}
+
+
+class DraftProvider:
+    """Returns the given answers in turn (the last one repeats); raises any that is an error."""
+
+    def __init__(self) -> None:
+        self.answers: list[TextOutput | Exception] = [TextOutput(json.dumps(REPLY), "end_turn")]
+        self.calls: list[tuple[str, dict]] = []
+
+    def __call__(self, model: str, request: dict) -> ProviderResult:
+        answer = self.answers[min(len(self.calls), len(self.answers) - 1)]
+        self.calls.append((model, request))
+        if isinstance(answer, Exception):
+            raise answer
+        return ProviderResult(output=answer, input_tokens=2_000, output_tokens=800)
+
+
+@pytest.fixture
+def fake_provider() -> DraftProvider:
+    """Replaces conftest's provider, so make_client builds a client around this one."""
+    return DraftProvider()
+
+
+def draft_pages() -> dict:
+    return {
+        DRAFT_PAGE: page(*DRAFT_PAGE, f"{FILLER}\n\n{QUOTE}"),
+        ("rbi-90001", 9): page("rbi-90001", 9, FILLER),
+    }
+
+
+def test_a_good_reply_becomes_a_candidate(make_client, fake_provider, tmp_path):
+    path = tmp_path / "candidates.jsonl"
+    task = DraftTask(id="d101", kind="lookup", pages=(DRAFT_PAGE,))
+    result = draft([task], draft_pages(), make_client("m3-draft-test"), path, say=lambda _: None)
+    assert (result.calls, result.drafted, result.with_problems, result.stopped) == (1, 1, 0, "")
+    [candidate] = read_candidates(path)
+    assert candidate.item is not None and candidate.problems == ()
+    assert (candidate.item.id, candidate.item.type, candidate.item.drafted_by) == (
+        "d101",
+        "lookup",
+        DRAFT_MODEL,
+    )
+    assert candidate.item.evidence == (Evidence(doc_id="rbi-90001", page=3, quote=QUOTE),)
+    assert (candidate.prompt_version, candidate.run_id, candidate.cost_usd) == (
+        PROMPT_VERSION,
+        "m3-draft-test",
+        pytest.approx((2_000 * 0.10 + 800 * 0.50) / 1e6),
+    )
+    [(model, request)] = fake_provider.calls
+    assert model == DRAFT_MODEL and request["system"] == DRAFT_SYSTEM
+    assert request["output_config"]["format"]["type"] == "json_schema"
+    assert '<page document_id="rbi-90001" page="3"' in request["messages"][0]["content"]
+    assert request["messages"][0]["content"].endswith("Write one lookup question.")
+
+
+@pytest.mark.parametrize(
+    "answer, problems",
+    [
+        (TextOutput("", "refusal"), ["the model stopped with refusal"]),
+        (TextOutput("{", "max_tokens"), ["the model stopped with max_tokens"]),
+        (
+            TextOutput("not json", "end_turn"),
+            ["the reply does not fit the format: JSONDecodeError"],
+        ),
+        (
+            TextOutput(json.dumps({"question": "q"}), "end_turn"),
+            ["the reply does not fit the format: KeyError"],
+        ),
+    ],
+)
+def test_a_reply_without_a_draft_is_stored_with_why(
+    make_client, fake_provider, tmp_path, answer, problems
+):
+    fake_provider.answers = [answer]
+    path = tmp_path / "candidates.jsonl"
+    task = DraftTask(id="d101", kind="lookup", pages=(DRAFT_PAGE,))
+    draft([task], draft_pages(), make_client(), path, say=lambda _: None)
+    [candidate] = read_candidates(path)
+    assert candidate.item is None and list(candidate.problems) == problems
+
+
+def test_a_draft_that_breaks_a_rule_is_stored_with_its_problems(
+    make_client, fake_provider, tmp_path
+):
+    reply = REPLY | {
+        "question": "What does this section say about board reports?",
+        "evidence": [
+            {"document_id": "rbi-90001", "page": 9, "quote": "A sentence that the page lacks."}
+        ],
+    }
+    fake_provider.answers = [TextOutput(json.dumps(reply), "end_turn")]
+    path = tmp_path / "candidates.jsonl"
+    task = DraftTask(id="d501", kind="multi", pages=(DRAFT_PAGE, ("rbi-90001", 9)))
+    result = draft([task], draft_pages(), make_client(), path, say=lambda _: None)
+    assert result.with_problems == 1
+    [candidate] = read_candidates(path)
+    assert candidate.item is not None and candidate.item.type == "multi"
+    assert list(candidate.problems) == [
+        'the question says "this section" instead of naming its scope',
+        "a multi item needs at least 2 quotes",
+        "quote 1 is not on rbi-90001 p9",
+        "a multi item quotes each of the two pages it was given",
+    ]
+
+
+def test_a_quote_from_a_page_not_given_is_a_problem(make_client, fake_provider, tmp_path):
+    reply = REPLY | {"evidence": [{"document_id": "rbi-90001", "page": 9, "quote": FILLER[:60]}]}
+    fake_provider.answers = [TextOutput(json.dumps(reply), "end_turn")]
+    path = tmp_path / "candidates.jsonl"
+    draft(
+        [DraftTask(id="d101", kind="lookup", pages=(DRAFT_PAGE,))],
+        draft_pages(),
+        make_client(),
+        path,
+    )
+    [candidate] = read_candidates(path)
+    assert list(candidate.problems) == ["quote 1 is from rbi-90001 p9, a page it was not given"]
+
+
+def test_a_rerun_drafts_only_the_tasks_not_done(make_client, fake_provider, tmp_path):
+    path = tmp_path / "candidates.jsonl"
+    tasks = [DraftTask(id=f"d10{n}", kind="lookup", pages=(DRAFT_PAGE,)) for n in (1, 2)]
+    draft(tasks[:1], draft_pages(), make_client(), path, say=lambda _: None)
+    result = draft(tasks, draft_pages(), make_client(), path, say=lambda _: None)
+    assert result.calls == 1 and len(fake_provider.calls) == 2
+    assert [c.task.id for c in read_candidates(path)] == ["d101", "d102"]
+
+
+def test_api_errors_write_nothing_and_stop_after_three_in_a_row(
+    make_client, fake_provider, tmp_path
+):
+    fake_provider.answers = [ProviderError("OverloadedError")]
+    path = tmp_path / "candidates.jsonl"
+    tasks = [DraftTask(id=f"d10{n}", kind="lookup", pages=(DRAFT_PAGE,)) for n in range(1, 6)]
+    result = draft(tasks, draft_pages(), make_client(), path, say=lambda _: None)
+    assert (result.calls, result.errors, result.drafted) == (3, 3, 0)
+    assert result.stopped.startswith("stopped after 3 API errors in a row")
+    assert read_candidates(path) == []
+
+
+def test_the_budget_guard_stops_the_run_before_a_call(make_client, fake_provider, tmp_path):
+    tasks = [DraftTask(id="d101", kind="lookup", pages=(DRAFT_PAGE,))]
+    result = draft(tasks, draft_pages(), make_client(per_run_cap_usd=0.001), tmp_path / "c.jsonl")
+    assert result.stopped.startswith("the budget guard refused the call")
+    assert fake_provider.calls == []
+
+
+def test_the_estimate_prices_every_task_at_expected_and_maximum_output():
+    pages = draft_pages()
+    tasks = [DraftTask(id=f"d10{n}", kind="lookup", pages=(DRAFT_PAGE,)) for n in (1, 2)]
+    cost = estimate_drafts(tasks, pages)
+    tokens = golden.estimate_draft_tokens(tasks[0], pages)
+    assert (cost.calls, cost.input_tokens) == (2, 2 * tokens)
+    assert cost.worst_usd == pytest.approx(2 * (tokens * 0.10 + DRAFT_MAX_TOKENS * 0.50) / 1e6)
+    assert cost.expected_usd < cost.worst_usd
+
+
+def test_without_settings_there_is_no_client_and_the_variable_is_named(ledger, monkeypatch):
+    for name in ("ANTHROPIC_API_KEY", "VOYAGE_API_KEY", "BUDGET_TOTAL_USD", "BUDGET_PER_RUN_USD"):
+        monkeypatch.delenv(name, raising=False)
+    client, why = draft_client(ledger, "m3-draft-test")
+    assert client is None and "ANTHROPIC_API_KEY" in why
+
+
+def test_the_client_is_capped_at_the_drafting_limit(ledger, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setenv("BUDGET_TOTAL_USD", "5")
+    monkeypatch.setenv("BUDGET_PER_RUN_USD", "2")
+    client, why = draft_client(ledger, "m3-draft-test")
+    assert client is not None and why == ""
+    assert client.guard.per_run_cap_usd == DRAFT_CAP_USD == 0.50
