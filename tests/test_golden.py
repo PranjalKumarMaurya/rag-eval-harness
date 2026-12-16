@@ -7,35 +7,53 @@ from datetime import date
 
 import pytest
 from pydantic import ValidationError
+from rich.text import Text
 
 from rag_eval import golden
 from rag_eval.golden import (
+    CHECKLIST,
     DRAFT_CAP_USD,
     DRAFT_MAX_TOKENS,
     DRAFT_MODEL,
     DRAFT_SYSTEM,
+    FORMULA_REMINDER,
     PROMPT_VERSION,
     QUOTAS,
+    Candidate,
+    Decision,
     DraftTask,
     Evidence,
     GoldenItem,
+    Terminal,
+    add,
+    append_decision,
+    assign_splits,
     check_quotes,
     check_set,
     content_words,
     draft,
     draft_client,
+    edit,
     estimate_drafts,
+    finalize,
+    highlighted,
     item_problems,
     jaccard,
+    kept_items,
     lock_digest,
     near_duplicates,
+    next_owner_id,
     normalise,
     plan_tasks,
     read_candidates,
+    read_decisions,
     read_golden,
     read_lock,
     read_pages,
     read_tasks,
+    relock,
+    review,
+    search_pages,
     write_golden,
     write_lock,
     write_tasks,
@@ -627,3 +645,296 @@ def test_the_client_is_capped_at_the_drafting_limit(ledger, monkeypatch):
     client, why = draft_client(ledger, "m3-draft-test")
     assert client is not None and why == ""
     assert client.guard.per_run_cap_usd == DRAFT_CAP_USD == 0.50
+
+
+# --- review ----------------------------------------------------------------------------------
+
+TODAY = date(2026, 12, 17)
+
+
+class Script:
+    """A terminal that types the given answers in turn and keeps what was shown, as plain text."""
+
+    def __init__(self, *answers: str) -> None:
+        self.answers = list(answers)
+        self.shown: list[str] = []
+
+    def ask(self, prompt: str) -> str:
+        return self.answers.pop(0)  # an unexpected prompt runs out of answers and fails the test
+
+    def show(self, markup: str) -> None:
+        self.shown.append(Text.from_markup(markup).plain)
+
+    @property
+    def terminal(self) -> Terminal:
+        return Terminal(self.ask, self.show)
+
+    @property
+    def text(self) -> str:
+        return "\n".join(self.shown)
+
+
+def review_pages() -> dict:
+    """Pages 3 and 9 of rbi-90001 and rbi-90002. Page 3 has QUOTE, a table, vision formulas."""
+    pages = {}
+    for document in ("rbi-90001", "rbi-90002"):
+        pages[(document, 3)] = page(document, 3, f"{FILLER}\n\n{QUOTE}\n\n{TABLE}", "vision")
+        pages[(document, 9)] = page(document, 9, f"{FILLER}\n\n{QUOTE}")
+    return pages
+
+
+def candidate(item: GoldenItem) -> Candidate:
+    """A drafted candidate holding the item."""
+    task = DraftTask(id=item.id, kind=item.type, pages=tuple(sorted(item.pages)))
+    return Candidate(
+        task=task,
+        prompt_version=PROMPT_VERSION,
+        model=DRAFT_MODEL,
+        run_id="m3-draft-test",
+        input_tokens=1,
+        output_tokens=1,
+        cost_usd=0.0,
+        stop_reason="end_turn",
+        item=item,
+    )
+
+
+def run_review(tmp_path, candidates, *answers) -> tuple[dict, Script]:
+    script = Script(*answers)
+    path = tmp_path / "review.jsonl"
+    review(candidates, review_pages(), path, tmp_path / "raw", script.terminal, TODAY)
+    assert script.answers == [], "answers left over"
+    return read_decisions(path), script
+
+
+def test_a_full_checklist_accepts_and_verifies_the_item(tmp_path):
+    decisions, script = run_review(
+        tmp_path, [candidate(make_item("d101"))], "a", "y", "y", "y", "y"
+    )
+    decision = decisions["d101"]
+    assert (decision.action, decision.edited, decision.checklist) == ("accept", False, (True,) * 4)
+    assert decision.item == make_item("d101", verified_by="owner", verified_on=TODAY)
+    assert "PDF: data/raw/rbi-90001.pdf page 3 · file://" in script.text
+    assert "✓ quote 1, rbi-90001 p3" in script.text and "Q: How often must" in script.text
+    assert FORMULA_REMINDER in script.text  # page 3 is a vision page
+    assert "No candidate left to review." in script.text
+
+
+def test_a_no_blocks_accepting_and_becomes_the_reason_to_reject(tmp_path):
+    decisions, script = run_review(tmp_path, [candidate(make_item("d101"))], "a", "y", "n", "r", "")
+    decision = decisions["d101"]
+    assert (decision.action, decision.checklist, decision.reason) == (
+        "reject",
+        (True, False),
+        CHECKLIST[1],
+    )
+    assert f"Not accepted: {CHECKLIST[1]}" in script.text
+
+
+def test_an_item_with_a_problem_is_edited_then_accepted(tmp_path):
+    item = make_item("d101", question="What does this direction say about board reports?")
+    new_question = "How often must a scheduled commercial bank report large exposures to its board?"
+    answers = ["a", "e", new_question, "", "", "", "", "", "a", "y", "y", "y", "y"]
+    decisions, script = run_review(tmp_path, [candidate(item)], *answers)
+    assert 'Can\'t accept: the question says "this direction"' in script.text
+    decision = decisions["d101"]
+    assert decision.action == "accept" and decision.edited
+    assert decision.item is not None and decision.item.question == new_question
+
+
+def test_an_edit_can_replace_delete_and_add_quotes():
+    item = make_item("d501", "multi", (("rbi-90001", 3, QUOTE), ("rbi-90001", 9, QUOTE)))
+    new_quote = FILLER[:40].strip()  # typed text is stripped
+    script = Script("", "", "", new_quote, "-", "rbi-90002 9", QUOTE, "", "checked twice")
+    changed = edit(item, script.terminal)
+    assert [(e.doc_id, e.page, e.quote) for e in changed.evidence] == [
+        ("rbi-90001", 3, new_quote),
+        ("rbi-90002", 9, QUOTE),
+    ]
+    assert changed.notes == "checked twice" and changed.question == item.question
+
+
+def test_an_edit_that_breaks_the_format_changes_nothing():
+    item = make_item("d101")
+    script = Script("", "", "summary", "", "", "")
+    assert edit(item, script.terminal) == item
+    assert "Not changed: type does not fit the format." in script.text
+
+
+def test_skip_and_quit_record_nothing_so_review_resumes(tmp_path):
+    first = candidate(make_item("d101"))
+    second = candidate(
+        make_item("d102", question="Which board committee must review exposures quarterly?")
+    )
+    decisions, _ = run_review(tmp_path, [first, second], "s", "q")
+    assert decisions == {}
+    decisions, _ = run_review(tmp_path, [first, second], "r", "too easy", "a", "y", "y", "y", "y")
+    assert {key: d.action for key, d in decisions.items()} == {"d101": "reject", "d102": "accept"}
+    assert decisions["d101"].reason == "too easy"
+    decisions, script = run_review(tmp_path, [first, second])
+    assert "No candidate left to review." in script.text
+
+
+def test_a_candidate_without_room_is_passed_over(tmp_path, monkeypatch):
+    monkeypatch.setitem(golden.QUOTAS, "lookup", 1)
+    first = candidate(make_item("d101"))
+    second = candidate(
+        make_item("d102", question="Which board committee must review exposures quarterly?")
+    )
+    decisions, script = run_review(tmp_path, [first, second], "a", "y", "y", "y", "y")
+    assert list(decisions) == ["d101"]
+    assert "d102: passed over, the lookup quota (1) is full." in script.text
+
+    monkeypatch.setattr(golden, "MAX_PER_DOCUMENT", 1)
+    number = candidate(make_item("d201", "number", answer="90 days"))
+    _, script = run_review(tmp_path, [first, second, number])
+    assert "d201: passed over, rbi-90001 already has 1 questions." in script.text
+
+
+def test_a_near_duplicate_of_a_kept_question_is_shown(tmp_path):
+    first = candidate(make_item("d101"))
+    twin = candidate(make_item("d201", "number", answer="90 days"))
+    _, script = run_review(tmp_path, [first, twin], "a", "y", "y", "y", "y", "q")
+    assert "near duplicate of d101 (1.00)" in script.text
+
+
+def test_a_search_is_shown_and_kept_in_the_notes(tmp_path):
+    answers = ["search board quarter", 'search "board every month"', "a", "y", "y", "y", "y"]
+    decisions, script = run_review(tmp_path, [candidate(make_item("d101"))], *answers)
+    assert "Pages holding board quarter: 4" in script.text
+    assert "rbi-90001 p3 · Title: …" in script.text
+    notes = 'searched: board quarter (4 hits); "board every month" (0 hits)'
+    assert decisions["d101"].item.notes == notes
+
+
+def test_search_needs_every_word_and_keeps_a_quoted_phrase_whole():
+    pages = review_pages()
+    assert len(search_pages(pages, "BOARD quarter")) == 4
+    page_3 = [("rbi-90001", 3), ("rbi-90002", 3)]  # the pages with the gold loans table
+    assert [key for key, _ in search_pages(pages, '"every quarter" gold')] == page_3
+    assert search_pages(pages, '"quarter every"') == []
+    [(key, snippet), *_] = search_pages(pages, "gold")
+    assert key == ("rbi-90001", 3) and "Gold loans" in snippet
+
+
+def test_the_owner_writes_an_unanswerable_question_after_a_search(tmp_path):
+    path = tmp_path / "review.jsonl"
+    question = "What is the longest tenure for a gold loan given by a small finance bank?"
+    script = Script(question, "", "The directions do not say.", "gold tenure", "", "", "y", "y")
+    decision = add(review_pages(), path, script.terminal, TODAY)
+    assert decision is not None and decision == read_decisions(path)["o001"]
+    item = decision.item
+    assert (item.id, item.type, item.answerable, item.evidence) == (
+        "o001",
+        "unanswerable",
+        False,
+        (),
+    )
+    assert (item.drafted_by, item.verified_by, item.verified_on) == ("owner", "owner", TODAY)
+    assert item.notes == "searched: gold tenure (0 hits)"
+    assert decision.checklist == (True, True)
+
+
+def test_an_unanswerable_question_is_not_saved_without_a_search(tmp_path):
+    path = tmp_path / "review.jsonl"
+    script = Script(
+        "What is the longest tenure for a gold loan given by a small finance bank?", "", "No.", ""
+    )
+    assert add(review_pages(), path, script.terminal, TODAY) is None
+    assert "needs a search first" in script.text and not path.exists()
+
+
+def test_owner_ids_count_up():
+    decisions = {"d101": None, "o001": None, "o003": None}
+    assert next_owner_id(decisions) == "o004"  # type: ignore[arg-type]
+    assert next_owner_id({}) == "o001"
+
+
+def test_highlighting_escapes_markup_and_reverses_each_quote():
+    marked = highlighted(
+        "Rule [a] applies to\nall banks. Gold loans too.", ["applies to all", "Gold loans"]
+    )
+    assert (
+        marked
+        == "Rule \\[a] [reverse]applies to\nall[/reverse] banks. [reverse]Gold loans[/reverse] too."
+    )
+    assert Text.from_markup(marked).plain == "Rule [a] applies to\nall banks. Gold loans too."
+
+
+# --- the final set ---------------------------------------------------------------------------
+
+
+def test_splits_are_seeded_and_stratified_by_type():
+    items = [item.model_copy(update={"split": None}) for item in valid_set()]
+    split = assign_splits(items)
+    test = Counter(item.type for item in split if item.split == "test")
+    assert test == {
+        "lookup": 4,
+        "number": 3,
+        "table": 2,
+        "formula": 2,
+        "multi": 3,
+        "unanswerable": 1,
+    }
+    assert Counter(item.split for item in split) == {"dev": 35, "test": 15}
+    assert assign_splits(list(reversed(items))) == list(reversed(split))
+    assert assign_splits(items, seed=1) != split
+
+
+def final_pages() -> dict:
+    """Pages 3, 4 and 9 of valid_set()'s 25 documents; page 3 is a formula page with a table."""
+    pages = {}
+    for document in DOCUMENTS:
+        pages[(document, 3)] = page(document, 3, f"{QUOTE}\n\n{TABLE}", "vision")
+        for number in (4, 9):
+            pages[(document, number)] = page(document, number, QUOTE)
+    return pages
+
+
+def write_decisions(items: list[GoldenItem], path) -> None:
+    for item in items:
+        action = "add" if item.drafted_by == "owner" else "accept"
+        undecided = item.model_copy(update={"split": None})
+        append_decision(Decision(id=item.id, action=action, item=undecided, on=TODAY), path)
+
+
+def test_finalize_writes_the_set_and_its_lock_only_when_all_is_sound(tmp_path):
+    decisions = tmp_path / "review.jsonl"
+    golden_path, lock_path = tmp_path / "golden.jsonl", tmp_path / "test.lock"
+    items = valid_set()
+    write_decisions(items[1:], decisions)
+    problems = finalize(decisions, final_pages(), golden_path, lock_path)
+    assert "lookup: 11 items, the quota is 12" in problems
+    assert not golden_path.exists() and not lock_path.exists()
+
+    write_decisions(items[:1], decisions)
+    assert finalize(decisions, final_pages(), golden_path, lock_path) == []
+    written = read_golden(golden_path)
+    assert [item.id for item in written] == sorted(item.id for item in items)
+    assert Counter(item.split for item in written) == {"dev": 35, "test": 15}
+    assert read_lock(lock_path) == lock_digest(written)
+
+
+def test_a_rejection_after_an_accept_takes_the_item_out(tmp_path):
+    path = tmp_path / "review.jsonl"
+    item = make_item("d101", **VERIFIED)
+    append_decision(Decision(id="d101", action="accept", item=item, on=TODAY), path)
+    append_decision(Decision(id="d101", action="reject", reason="changed my mind", on=TODAY), path)
+    assert kept_items(read_decisions(path)) == []
+
+
+def test_relock_follows_a_deliberate_change_and_refuses_a_broken_set(tmp_path):
+    golden_path, lock_path = tmp_path / "golden.jsonl", tmp_path / "test.lock"
+    items = valid_set()
+    write_golden(items, golden_path)
+    write_lock(items, lock_path)
+    test = next(index for index, item in enumerate(items) if item.split == "test")
+    changed = replace(items, test, answer="16 days")
+    write_golden(changed, golden_path)
+    digest, problems = relock(golden_path, lock_path)
+    assert problems == [] and digest == read_lock(lock_path) == lock_digest(changed)
+
+    write_golden(replace(changed, 1, id="d001"), golden_path)
+    digest, problems = relock(golden_path, lock_path)
+    assert (digest, problems) == ("", ["id d001 is used 2 times"])
+    assert read_lock(lock_path) == lock_digest(changed)

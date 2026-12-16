@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from rich.markup import escape
 
 from rag_eval.config import ConfigError, load_settings
 from rag_eval.llm import (
@@ -238,6 +239,12 @@ def is_formula_page(record: PageRecord) -> bool:
     return record.repair in FORMULA_REPAIRS
 
 
+def quote_found(evidence: Evidence, pages: Mapping[PageKey, PageRecord]) -> bool:
+    """A quote and the parsed pages -> whether its page holds it, after normalisation."""
+    record = pages.get((evidence.doc_id, evidence.page))
+    return record is not None and normalise(evidence.quote) in normalise(record.text)
+
+
 def check_quotes(items: Iterable[GoldenItem], pages: Mapping[PageKey, PageRecord]) -> list[str]:
     """Items and the parsed pages -> each quote not on its page; each type its pages don't suit."""
     problems = []
@@ -246,7 +253,7 @@ def check_quotes(items: Iterable[GoldenItem], pages: Mapping[PageKey, PageRecord
             record = pages.get((evidence.doc_id, evidence.page))
             if record is None:
                 problems.append(f"{item.id}: {evidence.doc_id} has no page {evidence.page}")
-            elif normalise(evidence.quote) not in normalise(record.text):
+            elif not quote_found(evidence, pages):
                 problems.append(
                     f"{item.id}: quote {number} is not on {evidence.doc_id} p{evidence.page}"
                 )
@@ -789,3 +796,488 @@ def draft(
         with_problems += bool(problems)
         say(f"{task.id} {task.kind}: " + ("; ".join(problems) if problems else "drafted"))
     return DraftRun(calls, drafted, with_problems, errors, stopped)
+
+
+# --- review ------------------------------------------------------------------------------------
+
+CHECKLIST = (
+    'Self-contained: no "this direction/section/page", and the scope is named?',
+    "One correct answer across all 37 directions?",
+    "Answer fully supported by the quotes?",
+    "Wording not copied from the page?",
+)
+UNANSWERABLE_CHECKLIST = (
+    CHECKLIST[0],
+    "No answer anywhere in the 37 directions (searched)?",
+)
+FORMULA_REMINDER = (
+    "Formulas on this page were repaired by glyph or vision: check them against the PDF itself."
+)
+SEARCH_HITS_SHOWN = 20
+_SEARCH_TERM = re.compile(r'"([^"]+)"|(\S+)')  # a "quoted phrase" is one term
+
+ReviewAction = Literal["accept", "reject", "add"]
+
+
+class Decision(BaseModel):
+    """One review decision, as runs/golden/review.jsonl keeps it. The last one for an id counts."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str  # the candidate's task id, or the id of an item the owner wrote
+    action: ReviewAction
+    item: GoldenItem | None = None  # the item as accepted or added, verified
+    edited: bool = False
+    checklist: tuple[bool, ...] = ()  # the answers given, up to the first "n"
+    reason: str = ""  # why it was rejected
+    on: date
+
+
+@dataclass(frozen=True)
+class Terminal:
+    """How review talks to the person: ask shows a plain prompt and returns the line typed; show
+    prints rich markup (every text from a page or a draft is escaped first)."""
+
+    ask: Callable[[str], str]
+    show: Callable[[str], None]
+
+
+def read_decisions(path: Path) -> dict[str, Decision]:
+    """Path of review.jsonl -> the last decision for each id; none if it does not exist."""
+    if not path.exists():
+        return {}
+    decisions = {}
+    for line in path.read_text(encoding="utf-8").split("\n"):
+        if line.strip():
+            decision = Decision.model_validate_json(line)
+            decisions[decision.id] = decision
+    return decisions
+
+
+def append_decision(decision: Decision, path: Path) -> None:
+    """A decision -> one more line of review.jsonl, written at once."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as file:
+        file.write(json.dumps(decision.model_dump(mode="json"), ensure_ascii=False) + "\n")
+
+
+def kept_items(decisions: Mapping[str, Decision]) -> list[GoldenItem]:
+    """Decisions -> the items accepted or added, in id order."""
+    items = [d.item for d in decisions.values() if d.action != "reject" and d.item is not None]
+    return sorted(items, key=lambda item: item.id)
+
+
+def full_because(item: GoldenItem, kept: list[GoldenItem]) -> str:
+    """An item and the items kept so far -> why there is no room for it, or "" if there is."""
+    types = Counter(other.type for other in kept)
+    if types[item.type] >= QUOTAS[item.type]:
+        return f"the {item.type} quota ({QUOTAS[item.type]}) is full"
+    if item.type == "multi":
+        across = sum(other.type == "multi" and len(other.documents) >= 2 for other in kept)
+        if len(item.documents) >= 2 and across >= MULTI_ACROSS_DOCUMENTS:
+            return f"the {MULTI_ACROSS_DOCUMENTS} multi questions across two documents are done"
+        within = QUOTAS["multi"] - MULTI_ACROSS_DOCUMENTS
+        if len(item.documents) < 2 and types["multi"] - across >= within:
+            return f"the {within} multi questions within one document are done"
+    per_document = Counter(document for other in kept for document in other.documents)
+    for document in sorted(item.documents):
+        if per_document[document] >= MAX_PER_DOCUMENT:
+            return f"{document} already has {MAX_PER_DOCUMENT} questions"
+    return ""
+
+
+def progress(kept: list[GoldenItem]) -> str:
+    """The items kept so far -> one line: each type against its quota, and the documents."""
+    types = Counter(item.type for item in kept)
+    across = sum(item.type == "multi" and len(item.documents) >= 2 for item in kept)
+    per_document = Counter(document for item in kept for document in item.documents)
+    parts = [f"{kind} {types[kind]}/{quota}" for kind, quota in QUOTAS.items()]
+    parts.append(f"multi across two documents {across}/{MULTI_ACROSS_DOCUMENTS}")
+    most = max(per_document.values(), default=0)
+    parts.append(f"documents {len(per_document)}/{MIN_DOCUMENTS}+ (most questions on one: {most})")
+    return " · ".join(parts)
+
+
+def search_pages(pages: Mapping[PageKey, PageRecord], query: str) -> list[tuple[PageKey, str]]:
+    """The parsed pages and words -> each page holding every word, with a snippet at the first.
+
+    Words are matched in lower case, after whitespace and NFC normalisation, anywhere in a word
+    ("loan" finds "loans"). A "quoted phrase" must appear as it is.
+    """
+    terms = [normalise(phrase or word).lower() for phrase, word in _SEARCH_TERM.findall(query)]
+    hits = []
+    for key in sorted(pages):
+        text = normalise(pages[key].text)
+        lower = text.lower()
+        if terms and all(term in lower for term in terms):
+            at = lower.index(terms[0])
+            hits.append((key, text[max(0, at - 80) : at + 120]))
+    return hits
+
+
+def show_search(pages: Mapping[PageKey, PageRecord], query: str, terminal: Terminal) -> str:
+    """Search the pages and show the hits -> the search as notes keep it: words and hit count."""
+    hits = search_pages(pages, query)
+    terminal.show(f"Pages holding {escape(query)}: [bold]{len(hits)}[/]")
+    for (document, number), snippet in hits[:SEARCH_HITS_SHOWN]:
+        title = pages[(document, number)].title
+        terminal.show(f"  {document} p{number} · {escape(title)}: …{escape(snippet)}…")
+    if len(hits) > SEARCH_HITS_SHOWN:
+        terminal.show(f"  … and {len(hits) - SEARCH_HITS_SHOWN} more")
+    return f"{query} ({len(hits)} hit{'' if len(hits) == 1 else 's'})"
+
+
+def highlighted(text: str, quotes: Iterable[str]) -> str:
+    """A page's text and quotes -> rich markup of the text, each quote found in it reversed."""
+    spans = []
+    for quote in quotes:
+        words = quote.split()
+        if words and (found := re.search(r"\s+".join(map(re.escape, words)), text)):
+            spans.append(found.span())
+    parts, position = [], 0
+    for start, end in sorted(spans):
+        start = max(start, position)
+        if start >= end:
+            continue
+        parts += [escape(text[position:start]), f"[reverse]{escape(text[start:end])}[/reverse]"]
+        position = end
+    return "".join(parts) + escape(text[position:])
+
+
+def describe(
+    item: GoldenItem,
+    pages: Mapping[PageKey, PageRecord],
+    kept: list[GoldenItem],
+    raw_dir: Path,
+) -> str:
+    """An item to review -> rich markup: its pages first, then the item, its checks and warnings.
+
+    The question comes last, so it stays on screen beside the prompt.
+    """
+    lines = []
+    for key in sorted(item.pages):
+        record = pages.get(key)
+        if record is not None:
+            quotes = [e.quote for e in item.evidence if (e.doc_id, e.page) == key]
+            lines += [
+                f"[bold cyan]── {key[0]} p{key[1]} ──[/]",
+                highlighted(record.text, quotes),
+                "",
+            ]
+    for key in sorted(item.pages):
+        record = pages.get(key)
+        title = escape(record.title) if record else "page not in pages.jsonl"
+        pdf = raw_dir / f"{key[0]}.pdf"
+        lines.append(f"{key[0]} p{key[1]} · {title}")
+        lines.append(f"  PDF: data/raw/{key[0]}.pdf page {key[1]} · {pdf.as_uri()}#page={key[1]}")
+        if record is not None and is_formula_page(record):
+            lines.append(f"  [bold yellow]⚠ {FORMULA_REMINDER}[/]")
+    for number, evidence in enumerate(item.evidence, start=1):
+        mark = "[green]✓[/]" if quote_found(evidence, pages) else "[red]✗[/]"
+        lines.append(
+            f"  {mark} quote {number}, {evidence.doc_id} p{evidence.page}: {escape(evidence.quote)}"
+        )
+    words = content_words(" ".join(e.quote for e in item.evidence))
+    question_words = content_words(item.question)
+    if item.evidence and question_words:
+        overlap = len(question_words & words) / len(question_words)
+        lines.append(f"  Wording overlap with its quotes: {overlap:.2f}")
+    for other in kept:
+        overlap = jaccard(content_words(other.question), question_words)
+        if overlap > NEAR_DUPLICATE:
+            lines.append(
+                f"  [bold yellow]⚠ near duplicate of {other.id} ({overlap:.2f}):[/] "
+                f"{escape(other.question)}"
+            )
+    for problem in item_problems(item) + check_quotes([item], pages):
+        lines.append(f"  [bold red]✗ {escape(problem)}[/]")
+    lines.append(f"[dim]{escape(progress(kept))}[/]")
+    lines.append(f"[bold]{item.id} · {item.type}[/]")
+    lines.append(f"[bold]Q:[/] {escape(item.question)}")
+    lines.append(f"[bold]A:[/] {escape(item.answer)}")
+    if item.notes:
+        lines.append(f"[dim]Notes: {escape(item.notes)}[/]")
+    return "\n".join(lines)
+
+
+def run_checklist(item: GoldenItem, terminal: Terminal) -> tuple[bool, ...]:
+    """Ask the checklist, y or n each, and stop at the first n -> the answers given."""
+    questions = CHECKLIST if item.answerable else UNANSWERABLE_CHECKLIST
+    answers: list[bool] = []
+    for number, question in enumerate(questions, start=1):
+        while (answer := terminal.ask(f"  {number}/{len(questions)} {question} y/n > ")) not in (
+            "y",
+            "n",
+        ):
+            terminal.show("Type y or n.")
+        answers.append(answer == "y")
+        if answer == "n":
+            break
+    return tuple(answers)
+
+
+def failed_check(item: GoldenItem, answers: tuple[bool, ...]) -> str:
+    """An item and its checklist answers -> the first question answered n, or "" if none was."""
+    questions = CHECKLIST if item.answerable else UNANSWERABLE_CHECKLIST
+    return questions[len(answers) - 1] if answers and not answers[-1] else ""
+
+
+def ask_quote(terminal: Terminal) -> dict[str, object] | None:
+    """Ask for one more quote: its document, page and text -> the evidence, or None if done."""
+    while where := terminal.ask("Add a quote? Document and page, e.g. rbi-13136 12 (Enter: no) > "):
+        document, _, number = where.strip().partition(" ")
+        if number.strip().isdigit():
+            return {"doc_id": document, "page": int(number), "quote": terminal.ask("Quote > ")}
+        terminal.show("Write the document id, a space, and the page number.")
+    return None
+
+
+def edit(item: GoldenItem, terminal: Terminal) -> GoldenItem:
+    """An item -> the same with the fields typed in; Enter keeps a field. Bad input keeps it all."""
+
+    def keep(label: str, value: str) -> str:
+        return terminal.ask(f"{label} (Enter keeps: {value}) > ").strip() or value
+
+    question = keep("Question", item.question)
+    answer = keep("Answer", item.answer)
+    kind = keep("Type", item.type)
+    evidence: list[object] = []
+    for number, old in enumerate(item.evidence, start=1):
+        typed = terminal.ask(
+            f"Quote {number}, {old.doc_id} p{old.page} (Enter keeps, - deletes, or a new quote) > "
+        ).strip()
+        if typed != "-":
+            evidence.append(old.model_copy(update={"quote": typed}) if typed else old)
+    while (new := ask_quote(terminal)) is not None:
+        evidence.append(new)
+    notes = keep("Notes", item.notes)
+    values = {
+        "question": question,
+        "answer": answer,
+        "type": kind,
+        "answerable": kind != "unanswerable",
+        "evidence": evidence,
+        "notes": notes,
+    }
+    try:
+        return GoldenItem.model_validate(item.model_dump() | values)
+    except ValidationError as error:
+        fields = ", ".join(str(e["loc"][0]) for e in error.errors())
+        terminal.show(f"[red]Not changed: {escape(fields)} does not fit the format.[/]")
+        return item
+
+
+def with_searches(item: GoldenItem, searches: list[str]) -> GoldenItem:
+    """An item and the searches made while it was reviewed -> its notes with the searches added."""
+    if not searches:
+        return item
+    searched = "searched: " + "; ".join(searches)
+    return item.model_copy(
+        update={"notes": f"{item.notes}; {searched}" if item.notes else searched}
+    )
+
+
+def review_one(
+    item: GoldenItem,
+    pages: Mapping[PageKey, PageRecord],
+    kept: list[GoldenItem],
+    raw_dir: Path,
+    terminal: Terminal,
+    today: date,
+) -> Decision | Literal["skip", "quit"]:
+    """One candidate's item -> the decision on it, or skip, or quit."""
+    edited, failed, answers = False, "", ()
+    searches: list[str] = []
+    terminal.show(describe(item, pages, kept, raw_dir))
+    while True:
+        command = terminal.ask("a accept · e edit · r reject · s skip · search WORDS · q quit > ")
+        command = command.strip()
+        if command.lower().startswith("search "):
+            searches.append(show_search(pages, command[len("search ") :].strip(), terminal))
+        elif command == "a":
+            problems = item_problems(item) + check_quotes([item], pages)
+            if reason := problems[0] if problems else full_because(item, kept):
+                terminal.show(f"[red]Can't accept: {escape(reason)}. Edit (e) or reject (r).[/]")
+                continue
+            answers = run_checklist(item, terminal)
+            if failed := failed_check(item, answers):
+                terminal.show(f"[red]Not accepted: {escape(failed)}[/] Edit (e) or reject (r).")
+                continue
+            done = with_searches(item, searches)
+            verified = done.model_copy(update={"verified_by": "owner", "verified_on": today})
+            return Decision(
+                id=item.id,
+                action="accept",
+                item=verified,
+                edited=edited,
+                checklist=answers,
+                on=today,
+            )
+        elif command == "e":
+            changed = edit(item, terminal)
+            edited = edited or changed != item
+            item = changed
+            terminal.show(describe(item, pages, kept, raw_dir))
+        elif command == "r":
+            typed = terminal.ask(f"Why? (Enter: {failed or 'no reason'}) > ").strip()
+            return Decision(
+                id=item.id, action="reject", checklist=answers, reason=typed or failed, on=today
+            )
+        elif command in ("s", "q"):
+            return "skip" if command == "s" else "quit"
+        else:
+            terminal.show("Type a, e, r, s or q, or search followed by words.")
+
+
+def review(
+    candidates: list[Candidate],
+    pages: Mapping[PageKey, PageRecord],
+    decisions_path: Path,
+    raw_dir: Path,
+    terminal: Terminal,
+    today: date,
+) -> None:
+    """Show each candidate not decided yet, in draft order, and record the decisions as they come.
+
+    A candidate without a draft is not shown; one with no room left (its type's quota, the multi
+    split, or a document's 4 questions) is passed over and comes back if room is made.
+    """
+    decisions = read_decisions(decisions_path)
+    missing = sum(candidate.item is None for candidate in candidates)
+    if missing:
+        terminal.show(f"{missing} candidates have no draft (refused or unreadable): not shown.")
+    for candidate in candidates:
+        item = candidate.item
+        if item is None or item.id in decisions:
+            continue
+        kept = kept_items(decisions)
+        if reason := full_because(item, kept):
+            terminal.show(f"[dim]{item.id}: passed over, {escape(reason)}.[/]")
+            continue
+        outcome = review_one(item, pages, kept, raw_dir, terminal, today)
+        if outcome == "quit":
+            return
+        if isinstance(outcome, Decision):
+            append_decision(outcome, decisions_path)
+            decisions[outcome.id] = outcome
+    terminal.show(f"No candidate left to review. {escape(progress(kept_items(decisions)))}")
+
+
+def next_owner_id(decisions: Mapping[str, Decision]) -> str:
+    """Decisions -> the next free id for an item the owner writes: o001, o002, …"""
+    taken = {int(key[1:]) for key in decisions if re.fullmatch(r"o\d{3}", key)}
+    return f"o{max(taken, default=0) + 1:03d}"
+
+
+def add(
+    pages: Mapping[PageKey, PageRecord], decisions_path: Path, terminal: Terminal, today: date
+) -> Decision | None:
+    """The owner writes one question by prompts -> its decision, saved; None if it was not saved.
+
+    An unanswerable question needs at least one search first; every search made goes into notes.
+    """
+    decisions = read_decisions(decisions_path)
+    kept = kept_items(decisions)
+    terminal.show(f"[dim]{escape(progress(kept))}[/]")
+    question = terminal.ask("Question > ").strip()
+    kind = terminal.ask("Type (Enter: unanswerable) > ").strip() or "unanswerable"
+    answer = terminal.ask("Answer, e.g. The directions do not say. > ").strip()
+    evidence = []
+    if kind != "unanswerable":
+        while (new := ask_quote(terminal)) is not None:
+            evidence.append(new)
+    terminal.show('Search the pages: words, or a "quoted phrase". Enter alone when done.')
+    searches = []
+    while query := terminal.ask("search > ").strip().removeprefix("search ").strip():
+        searches.append(show_search(pages, query, terminal))
+    if kind == "unanswerable" and not searches:
+        terminal.show("[red]Not saved: an unanswerable question needs a search first.[/]")
+        return None
+    notes = terminal.ask("Notes (Enter: none) > ").strip()
+    try:
+        item = GoldenItem.model_validate(
+            {
+                "id": next_owner_id(decisions),
+                "question": question,
+                "answer": answer,
+                "answerable": kind != "unanswerable",
+                "type": kind,
+                "evidence": evidence,
+                "drafted_by": "owner",
+                "notes": notes,
+            }
+        )
+    except ValidationError as error:
+        fields = ", ".join(str(e["loc"][0]) for e in error.errors())
+        terminal.show(f"[red]Not saved: {escape(fields)} does not fit the format.[/]")
+        return None
+    item = with_searches(item, searches)
+    problems = item_problems(item) + check_quotes([item], pages)
+    if reason := problems[0] if problems else full_because(item, kept):
+        terminal.show(f"[red]Not saved: {escape(reason)}.[/]")
+        return None
+    answers = run_checklist(item, terminal)
+    if failed := failed_check(item, answers):
+        terminal.show(f"[red]Not saved: {escape(failed)}[/]")
+        return None
+    verified = item.model_copy(update={"verified_by": "owner", "verified_on": today})
+    decision = Decision(id=item.id, action="add", item=verified, checklist=answers, on=today)
+    append_decision(decision, decisions_path)
+    terminal.show(f"Saved {item.id}. {escape(progress([*kept, verified]))}")
+    return decision
+
+
+# --- the final set -----------------------------------------------------------------------------
+
+
+def assign_splits(items: list[GoldenItem], seed: int = SEED) -> list[GoldenItem]:
+    """The kept items -> the same with a split each: random with a seed, stratified by type.
+
+    Each type gets its share of the test split, rounded by largest remainder so the test split
+    has exactly SPLIT_SIZES["test"] items when there are as many items as the sizes add up to.
+    """
+    test_total = round(SPLIT_SIZES["test"] * len(items) / sum(SPLIT_SIZES.values()))
+    types = Counter(item.type for item in items)
+    order = list(QUOTAS)
+    shares = {kind: count * test_total / len(items) for kind, count in types.items()}
+    test = {kind: math.floor(share) for kind, share in shares.items()}
+    by_remainder = sorted(
+        shares, key=lambda kind: (-(shares[kind] - test[kind]), order.index(kind))
+    )
+    for kind in by_remainder[: test_total - sum(test.values())]:
+        test[kind] += 1
+    chosen = set()
+    for kind in sorted(types, key=order.index):
+        ids = sorted(item.id for item in items if item.type == kind)
+        chosen |= set(random.Random(f"{seed}-split-{kind}").sample(ids, test[kind]))
+    return [
+        item.model_copy(update={"split": "test" if item.id in chosen else "dev"}) for item in items
+    ]
+
+
+def finalize(
+    decisions_path: Path,
+    pages: Mapping[PageKey, PageRecord],
+    golden_path: Path,
+    lock_path: Path,
+) -> list[str]:
+    """The review decisions -> golden.jsonl and test.lock, written only if every check passes.
+
+    Returns the problems found; [] means both files were written.
+    """
+    items = assign_splits(kept_items(read_decisions(decisions_path)))
+    problems = check_set(items) + check_quotes(items, pages)
+    if not problems:
+        write_golden(items, golden_path)
+        write_lock(items, lock_path)
+    return problems
+
+
+def relock(golden_path: Path, lock_path: Path) -> tuple[str, list[str]]:
+    """golden.jsonl -> test.lock rewritten from it, after a deliberate change to the test split.
+
+    Returns the new digest and the set's problems; with problems the lock is not written.
+    """
+    items = read_golden(golden_path)
+    problems = check_set(items)
+    return ("" if problems else write_lock(items, lock_path)), problems
