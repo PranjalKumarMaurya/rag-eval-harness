@@ -26,14 +26,14 @@ jobs:
         run: |
           tracked=$(git ls-files -- .env '.env.*' ':(glob)**/.env' ':(glob)**/.env.*' \
             ':(exclude).env.example' \
-            data/parsed/ data/pages.jsonl data/vision_cache.jsonl runs/)
+            data/parsed/ data/pages.jsonl data/vision_cache.jsonl data/chunks/ runs/)
           if [ -n "$tracked" ]; then
             while IFS= read -r file; do
               echo "::error file=$file,title=Tracked but must stay out of Git::$file"
             done <<< "$tracked"
             exit 1
           fi
-          echo "Not tracked: .env and .env.* in any folder (but .env.example), data/parsed/, data/pages.jsonl, data/vision_cache.jsonl, runs/"
+          echo "Not tracked: .env and .env.* in any folder (but .env.example), data/parsed/, data/pages.jsonl, data/vision_cache.jsonl, data/chunks/, runs/"
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
           enable-cache: true
