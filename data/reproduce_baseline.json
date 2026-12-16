@@ -2922,6 +2922,15 @@
    "7bad71f614"
   ]
  },
+ "golden": {
+  "documents": 30,
+  "found": 72,
+  "items": 50,
+  "lock": "3dd3b337d87b",
+  "problems": 0,
+  "quotes": 72,
+  "test": 15
+ },
  "pages": {
   "identical": 2641,
   "total": 2641
@@ -2942,6 +2951,7 @@
   "checks": 12,
   "computer": 0,
   "corpus": 88,
+  "golden": 0,
   "pages": 0,
   "parse": 1135
  }

@@ -136,13 +136,7 @@ def test_a_recipe_turns_its_page_into_its_answer_whatever_the_texts(page, answer
     assert follow(make_steps(page, answer), page) == answer
 
 
-# str.splitlines() also breaks lines at these three, and json.dumps(ensure_ascii=False) writes them
-# unescaped, so read_recipes can't read a recipe that holds one (the known bug below).
-LINE_BREAKS_JSON_KEEPS = "\x85\u2028\u2029"
-READABLE = st.text(st.characters(exclude_characters=LINE_BREAKS_JSON_KEEPS), max_size=200)
-
-
-@given(page=READABLE, answer=READABLE)
+@given(page=st.text(max_size=200), answer=st.text(max_size=200))
 def test_a_recipe_still_works_after_the_file_round_trip(tmp_path_factory, page, answer):
     path = tmp_path_factory.mktemp("recipes") / "vision_recipes.jsonl"
     write_recipes([Recipe("rbi-90001", 1, make_steps(page, answer))], path)
@@ -150,13 +144,11 @@ def test_a_recipe_still_works_after_the_file_round_trip(tmp_path_factory, page, 
     assert follow(recipe.steps, page) == answer
 
 
-# Found by Hypothesis on random examples (shrunk to page='', answer='\x85'). Not fixed here: the
-# branch makes no behaviour change. strict=True: once fixed, this test fails until the mark goes.
-@pytest.mark.xfail(
-    strict=True,
-    raises=json.JSONDecodeError,
-    reason="known bug: read_recipes splits lines with str.splitlines()",
-)
+# str.splitlines() also breaks lines at these three, and json.dumps(ensure_ascii=False) writes them
+# unescaped. Hypothesis found it (shrunk to page='', answer='\x85'); read_recipes splits at "\n".
+LINE_BREAKS_JSON_KEEPS = "\x85\u2028\u2029"
+
+
 @pytest.mark.parametrize("separator", list(LINE_BREAKS_JSON_KEEPS))
 def test_a_recipe_holding_a_unicode_line_break_can_be_read_back(tmp_path, separator):
     path = tmp_path / "vision_recipes.jsonl"

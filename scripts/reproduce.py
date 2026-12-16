@@ -32,6 +32,15 @@ from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeEl
 from rich.rule import Rule
 from rich.table import Table
 
+from rag_eval.golden import (
+    check_quotes,
+    check_set,
+    lock_digest,
+    quote_found,
+    read_golden,
+    read_lock,
+    read_pages,
+)
 from rag_eval.llm import Ledger
 from rag_eval.llm.anthropic_provider import check_key
 from rag_eval.reproduce import (
@@ -50,6 +59,8 @@ from rag_eval.reproduce import (
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "data" / "reproduce_baseline.json"
 PAGES = ROOT / "data" / "parsed" / "pages.jsonl"
+GOLDEN = ROOT / "data" / "golden" / "golden.jsonl"
+GOLDEN_LOCK = ROOT / "data" / "golden" / "test.lock"
 LIBRARIES = ("pymupdf4llm", "pymupdf", "pymupdf-layout", "onnxruntime")
 KEYS = ("ANTHROPIC_API_KEY", "VOYAGE_API_KEY")
 DEFAULT_LIMIT_USD = 0.50
@@ -483,6 +494,32 @@ def pages(run: Run) -> dict[str, Value]:
     return {"identical": total - len(different), "total": total}
 
 
+def golden(run: Run) -> dict[str, Value]:
+    """Check the golden set's rules and lock, and find each quote on the page just parsed."""
+    run.say("Each question gives its evidence as RBI's own words, on a page of one direction.")
+    run.say("Each quote must be on that page, character for character, in the text just parsed.")
+    items = read_golden(GOLDEN)
+    pages = read_pages(PAGES)
+    digest = lock_digest(items)
+    problems = check_set(items) + check_quotes(items, pages)
+    if digest != read_lock(GOLDEN_LOCK):
+        problems.append("the test questions differ from data/golden/test.lock")
+    for problem in problems[:15]:
+        run.console.print(f"    [red]✗[/] {escape(problem)}")
+    if len(problems) > 15:
+        run.console.print(f"    [red]… and {len(problems) - 15} more[/]")
+    quotes = [evidence for item in items for evidence in item.evidence]
+    return {
+        "items": len(items),
+        "test": sum(item.split == "test" for item in items),
+        "documents": len({document for item in items for document, _ in item.pages}),
+        "quotes": len(quotes),
+        "found": sum(quote_found(evidence, pages) for evidence in quotes),
+        "problems": len(problems),
+        "lock": digest[:12],
+    }
+
+
 STEPS = (
     Step(
         "computer",
@@ -555,6 +592,25 @@ STEPS = (
         "Equal totals can hide a difference. This can't: it covers every character.",
         (Fact("total", "pages compared"), Fact("identical", "pages exactly the same")),
         pages,
+    ),
+    Step(
+        "golden",
+        "M3 · golden set",
+        "Check the golden set",
+        "Checks the questions in data/golden/golden.jsonl: their rules, the test split's lock, and "
+        "each quote on its page of the text just parsed.",
+        "The evaluation scores answers against these questions. A quote missing from its page "
+        "would mark a right answer wrong.",
+        (
+            Fact("items", "questions"),
+            Fact("test", "of them in the test split"),
+            Fact("documents", "documents cited"),
+            Fact("quotes", "quotes"),
+            Fact("found", "quotes found on their page"),
+            Fact("problems", "problems"),
+            Fact("lock", "test split lock (start of its SHA-256)"),
+        ),
+        golden,
     ),
 )
 

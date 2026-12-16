@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import sys
+from collections import defaultdict
 from pathlib import Path
 
 import pytest
@@ -113,6 +114,55 @@ def make_run(script, built=None, answers=None):
     typed = list(answers or [])
     run.ask = lambda prompt, hidden=False: typed.pop(0)
     return run
+
+
+def golden_pages(script, path, leave_out=""):
+    """A pages file made of the committed quotes alone (no other RBI text), without the first
+    quote of the item named by leave_out."""
+    texts = defaultdict(list)
+    for item in script.read_golden(script.GOLDEN):
+        for number, evidence in enumerate(item.evidence):
+            quotes = texts[evidence.doc_id, evidence.page]  # the page stays, even if empty
+            if (item.id, number) != (leave_out, 0):
+                quotes.append(evidence.quote)
+    # Every page has a table row and a vision repair, so formula and table items find their kind.
+    lines = [
+        json.dumps(
+            {
+                "document_id": document,
+                "page": number,
+                "title": "Title",
+                "citation_url": "https://example.org",
+                "text": "\n\n".join([*quotes, "|---|"]),
+                "chars": 1,
+                "low_text": False,
+                "repair": "vision",
+                "damage": 0,
+            }
+        )
+        for (document, number), quotes in texts.items()
+    ]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def test_the_golden_step_finds_each_quote_and_names_a_missing_one(script, monkeypatch, tmp_path):
+    monkeypatch.setattr(script, "PAGES", tmp_path / "pages.jsonl")
+    golden_pages(script, script.PAGES)
+    facts = script.golden(make_run(script))
+    assert facts["problems"] == 0 and facts["found"] == facts["quotes"] > 0
+    assert (facts["items"], facts["test"]) == (50, 15)
+
+    first = next(item for item in script.read_golden(script.GOLDEN) if item.evidence)
+    golden_pages(script, script.PAGES, leave_out=first.id)
+    (tmp_path / "test.lock").write_text("0" * 64 + "\n", encoding="utf-8")
+    monkeypatch.setattr(script, "GOLDEN_LOCK", tmp_path / "test.lock")
+    run = make_run(script)
+    changed = script.golden(run)
+    assert changed["found"] == facts["found"] - 1 and changed["problems"] == 2
+    shown = run.console.export_text()
+    assert (
+        f"{first.id}: quote 1 is not on" in shown and "differ from data/golden/test.lock" in shown
+    )
 
 
 def test_a_key_is_reported_as_set_but_never_shown(script, monkeypatch):

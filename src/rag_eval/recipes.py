@@ -53,7 +53,11 @@ def read_recipes(path: Path) -> list[Recipe]:
     """Path of vision_recipes.jsonl -> its recipes; none if the file does not exist."""
     if not path.exists():
         return []
-    items = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    # Split at "\n" only. str.splitlines() also splits at U+0085, U+2028 and U+2029, which
+    # json.dumps(ensure_ascii=False) leaves unescaped in a recipe's text. ("\r" is always escaped,
+    # and read_text turns a Windows "\r\n" into "\n".)
+    lines = path.read_text(encoding="utf-8").split("\n")
+    items = [json.loads(line) for line in lines if line]
     return [
         Recipe(
             item["document_id"],

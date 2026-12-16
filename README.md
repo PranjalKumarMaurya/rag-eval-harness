@@ -4,8 +4,9 @@ A retrieval-augmented generation (RAG) project over Reserve Bank of India (RBI) 
 for commercial banks. The evaluation harness is designed around fixed test sets, reported results,
 and a hard cap on API spend.
 
-**Status.** Built so far: the corpus (M1), the budget-checked LLM client, and parsing with formula
-repair (M2). Retrieval, answer generation, and evaluation are later milestones.
+**Status.** Built so far: the corpus (M1), the budget-checked LLM client, parsing with formula
+repair (M2), and a golden set of 50 questions with RBI's own words as evidence (M3). Retrieval,
+answer generation, and evaluation are later milestones.
 
 ## Reproduce our results
 
@@ -34,6 +35,7 @@ uv run python scripts/reproduce.py
 | Check the documents | M1 | Checks the 37 RBI PDFs in the repo, and can compare them with RBI's site |
 | Turn the PDFs into text, and repair damaged pages | M2 | Parses 2,641 pages and repairs the damaged ones |
 | Compare every page | M2 | Compares a fingerprint of every page, so one changed character shows |
+| Check the golden set | M3 | Checks the 50 questions' rules and test lock, and finds each quote on its page |
 
 - The script says what it is doing at each point. It waits for Enter only at the start, before it
   contacts RBI's site, and before anything would be paid.
@@ -250,6 +252,66 @@ uv run --env-file .env python scripts/parse_corpus.py   # prints the cost estima
 uv run python scripts/parse_corpus.py --no-vision       # makes no API call
 ```
 
+## Golden set
+
+`data/golden/golden.jsonl` holds the questions the evaluation scores against: 50 questions about the
+37 directions, one JSON object per line. Each has a short answer and, if it can be answered from
+the directions, its evidence: the document, the page and an exact quote from that page. Evidence
+names a page and a quote, not a chunk, so it still holds when later modules split the pages.
+
+| Field | Meaning |
+|---|---|
+| `type` | lookup 12, number 10, table 8, formula 6, multi 9 (3 of them join two directions), unanswerable 5 |
+| `split` | `dev` (35 questions) for tuning; `test` (15) for the reported results, locked |
+| `evidence` | document, page and exact quote (20 to 300 characters of the parsed page) |
+| `drafted_by`, `verified_by` | who wrote the question, and who checked it against the PDF |
+
+**Who made it.** Claude Haiku 5.5 drafted 108 candidates from sampled pages ($0.0607 in all).
+Claude Opus 5.5 checked each one against its PDF page, kept 45, and wrote the 5 unanswerable
+questions: banking questions the directions don't answer, to see whether a system says so instead of
+inventing an answer. No banking expert checked the set. Each answer is RBI's own text, so you can
+check any question yourself: open `data/raw/<doc_id>.pdf` at the page and find the quote.
+[`m3-golden-set.md`](docs/results/m3-golden-set.md) gives the counts, the cost, why drafts were
+rejected, and the set's limits.
+
+**Rules in force now, and from April 1, 2027.** Some directions take effect later and replace rules
+in force now (rbi-13399 beside rbi-13159, for example). A question whose answer could differ between
+them names its direction.
+
+Build it again from new drafts (the drafts and decisions stay in `runs/golden/`, which Git ignores):
+
+```sh
+uv run python scripts/draft_golden.py --estimate          # the plan and its cost; calls nothing
+uv run --env-file .env python scripts/draft_golden.py     # paid (cap $0.50); asks before any call
+uv run python scripts/review_golden.py review             # accept, edit or reject each draft
+uv run python scripts/review_golden.py add                # write a question yourself
+uv run python scripts/review_golden.py finalize           # check, split, write golden.jsonl and test.lock
+uv run python scripts/review_golden.py report             # write docs/results/m3-golden-set.md
+```
+
+`review` asks four yes/no questions before it accepts a draft. `finalize` refuses a set that breaks a
+rule: the counts above, at least 20 documents, at most 4 questions on one document, every quote on
+its page, no two questions nearly the same.
+
+**Changing the test split on purpose.** `data/golden/test.lock` holds the SHA-256 of the 15 test
+questions; a test and the reproduce step fail when they change. To change them, edit `golden.jsonl`,
+run `uv run python scripts/review_golden.py lock`, record the reproduce baseline again (see
+[When you add a module](#when-you-add-a-module)), and say why in the commit. Results from before
+and after the change can't be compared.
+
+**After an RBI update.** The reproduce step lists every quote that is no longer on its page. Correct
+those questions in `golden.jsonl` from the new PDF, or replace them, then run `lock` if a test
+question changed.
+
+### Or check it with Claude Code
+
+```text
+Check this repo's golden set against the RBI PDFs. Read "Golden set" in README.md. Pick 10
+questions from data/golden/golden.jsonl at random. For each, open data/raw/<doc_id>.pdf at its
+page, find each quote, and tell me whether the answer says what the quotes say. Don't change any
+file, don't read .env, and make no paid API call.
+```
+
 ## Checks
 
 ```sh
@@ -279,11 +341,12 @@ Both are free for a public repository and need no API key. The heavy runs happen
   - `guard.py`: checks a model's answer to a page against the PDF
   - `vision.py`: rereads pages with damaged formulas with a vision model, and keeps the answers
   - `recipes.py`: rebuilds an accepted answer from the parser's text and a small recipe
+  - `golden.py`: the golden set: its format and checks, drafting, review, and its report
   - `reproduce.py`: compares a run's results with those of the build computer
   - `llm/`: the only place that calls paid APIs. It holds the price table, ledger, budget guard and client.
 - `scripts/`: command-line entry points
 - `data/`: corpus sources and manifest, the RBI PDFs (`raw/`), the vision manifest and recipes, the
-  reproduce baseline, and the gitignored parsed pages and answers
+  golden set (`golden/`), the reproduce baseline, and the gitignored parsed pages and answers
 - `experiments/`: scripts behind a decision or a results table, such as the guard's damage test
 - `tests/`: mirrors `src/`
 - `runs/` (gitignored): per-run call logs and the spend ledger
@@ -306,4 +369,6 @@ acknowledgement of the RBI as the source". The parsed pages and the vision answe
 Markdown, with formulas rewritten as LaTeX. They are not copies without modification, so they stay on
 your machine. The repo commits their hashes, and recipes that hold only the short pieces the parser
 got wrong, mostly formulas. The reports in `docs/` quote short passages to show
-what the parser got right or wrong.
+what the parser got right or wrong. The golden set (`data/golden/golden.jsonl`) quotes short
+passages as evidence, each with its document and page. The quotes come from the parsed text, so
+where the PDF has a table or a formula a quote can hold Markdown or LaTeX.
