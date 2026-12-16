@@ -4,12 +4,16 @@ references. No RBI text, no network."""
 import json
 
 import pytest
+from hypothesis import example, given, settings
+from hypothesis import strategies as st
 
 from rag_eval import chunking
 from rag_eval.chunking import (
+    FIXED_CHARS,
     MAX_CHARS,
     STRATEGIES,
     Piece,
+    Unit,
     build_document,
     build_stream,
     check_lossless,
@@ -36,17 +40,25 @@ from rag_eval.chunking.measure import (
     percentile,
     quote_hits,
     sizes,
+    unit_starts,
 )
 from rag_eval.chunking.outline import outline
 from rag_eval.chunking.records import check_tiling, context, default_kind, paragraphs_in, sha256
 from rag_eval.chunking.refs import Linker, section_label, title_key, title_keys
 from rag_eval.chunking.report import chunking_report
-from rag_eval.chunking.stream import Span, first_block_end, footnote_start, runs_on
+from rag_eval.chunking.stream import (
+    Span,
+    ends_in_math,
+    first_block_end,
+    footnote_start,
+    runs_on,
+)
 from rag_eval.chunking.structure import first_pass, split_items, split_table
 from rag_eval.chunking.text import (
     bare,
     ends_sentence,
     heading,
+    is_table_row,
     paragraph_number,
     plain,
     sentence_starts,
@@ -247,6 +259,15 @@ def test_footnotes_wait_while_a_paragraph_runs_over_a_whole_page():
     )
     assert stream.text.index("to here.") < stream.text.index("> 1") < stream.text.index("> 2")
     assert stream.text.endswith("End.\n")
+
+
+def test_footnotes_wait_until_a_formula_that_runs_on_closes():
+    stream = stream_of(["1. As follows:\n\n$$\nx =\n\n> 1 A note\n", "y + z\n$$\n\nEnd.\n"])
+    assert stream.text.index("> 1") > stream.text.index("y + z\n$$")
+    assert first_block_end("y\n\n$$\nEnd.\n", in_math=True) is None  # one block to the end
+    assert first_block_end("x\n$$\n\nNext.\n", in_math=True) == len("x\n$$\n\n")
+    assert first_block_end("$$\nx\n\ny\n$$\n\nNext.\n") == len("$$\nx\n\ny\n$$\n\n")
+    assert ends_in_math("text\n$$\nx\n") and not ends_in_math("x\n$$\n", in_math=True)
 
 
 def test_a_contents_page_is_a_segment_of_its_own():
@@ -846,3 +867,190 @@ def test_the_results_page_is_the_same_for_the_same_input_and_holds_no_text():
     assert "| golden quotes in one unit | 1/1 | 1/1 | 1/1 |" in page
     assert "| documents that come back whole | 1/1 | 1/1 | 1/1 |" in page
     assert "made-up rule" not in page and "Chapter I - One" not in page
+
+
+# --- properties (Hypothesis) ---------------------------------------------------------------------
+
+# Made-up words, with the abbreviations a sentence cut must not split after.
+WORD = st.sampled_from(
+    ["bank", "shall", "keep", "record", "limit", "Board", "rule", "the", "of", "Rs.", "No.", "i.e."]
+)
+ROMAN_NUMERALS = ("I", "II", "III", "IV", "V", "IX")
+
+
+@st.composite
+def sentence(draw: st.DrawFn, words: int = 30) -> str:
+    """-> a made-up sentence, sometimes without its full stop."""
+    text = " ".join(draw(st.lists(WORD, min_size=2, max_size=words)))
+    return text[0].upper() + text[1:] + draw(st.sampled_from([".", ".", ";", ":", ""]))
+
+
+@st.composite
+def prose(draw: st.DrawFn, most: int = 40) -> str:
+    """-> sentences, sometimes wrapped over several lines."""
+    text = " ".join(draw(st.lists(sentence(), min_size=1, max_size=most)))
+    if draw(st.booleans()):
+        words = text.split(" ")
+        width = draw(st.integers(4, 15))
+        text = "\n".join(" ".join(words[i : i + width]) for i in range(0, len(words), width))
+    return text
+
+
+@st.composite
+def block(draw: st.DrawFn, number: int) -> str:
+    """-> one block of a made-up direction: a heading, a numbered paragraph with sub-items, a
+    table, a $$ block, a sentence too long to cut, or plain text."""
+    kind = draw(
+        st.sampled_from(["heading", "paragraph", "paragraph", "table", "math", "long", "text"])
+    )
+    if kind == "heading":
+        roman = draw(st.sampled_from(ROMAN_NUMERALS))
+        return draw(
+            st.sampled_from(
+                [
+                    f"## **Chapter {roman} - Made-up**",
+                    f"## **{chr(65 + number % 26)}. Made-up title**",
+                    f"## **A.{number} Deeper title**",
+                    "## Unlabelled made-up heading",
+                    f"**Annex {roman}**",
+                ]
+            )
+        )
+    if kind == "paragraph":
+        lines = [f"{number}. {draw(prose())}"]
+        for n in range(1, draw(st.integers(0, 4)) + 1):
+            lines.append(f"- ({n}) {draw(prose(12))}")
+            for roman in ("i", "ii", "iii")[: draw(st.integers(0, 3))]:
+                lines.append(f"   - ({roman}) {draw(prose(12))}")
+        return "\n\n".join(lines)
+    if kind == "table":
+        cell = st.text("abc xyz", min_size=1, max_size=60)
+        rows = [f"|{draw(cell)}|{draw(cell)}|" for _ in range(draw(st.integers(1, 90)))]
+        if draw(st.integers(0, 9)) == 0:
+            rows.insert(draw(st.integers(0, len(rows))), f"|{'w' * 3_100}|giant row|")
+        return "\n".join(["|Name|Value|", "|---|---|", *rows])
+    if kind == "math":
+        terms = draw(st.lists(st.sampled_from(["x", "y_i", "\\sum z", "+", "="]), max_size=12))
+        return "$$\n" + "\n".join(terms) + "\n$$"
+    if kind == "long":
+        return "a sentence with no end " * draw(st.integers(140, 200))
+    return draw(prose())
+
+
+@st.composite
+def directions(draw: st.DrawFn) -> list[str]:
+    """-> a made-up direction's pages: blocks, broken into pages at any line, some pages ending
+    in a footnote."""
+    count = draw(st.integers(1, 12))
+    text = "\n\n".join(draw(block(number)) for number in range(1, count + 1)) + "\n"
+    lines = text.split("\n")
+    breaks = (
+        sorted(set(draw(st.lists(st.integers(1, len(lines) - 1), max_size=6))))
+        if len(lines) > 1
+        else []
+    )
+    pages = [
+        "\n".join(lines[a:b]) + "\n"
+        for a, b in zip([0, *breaks], [*breaks, len(lines)], strict=True)
+    ]
+    return [
+        page + (f"\n> {n} A made-up footnote.\n" if draw(st.booleans()) else "")
+        for n, page in enumerate(pages, start=1)
+    ]
+
+
+def chunked(pages: list[str], strategy: str):
+    built = streams(pages_of("rbi-90001", pages))
+    return built["rbi-90001"], chunk_corpus(built, strategy)
+
+
+@pytest.mark.parametrize("strategy", sorted(STRATEGIES))
+@given(pages=directions())
+@settings(max_examples=60)
+def test_units_put_back_together_are_the_document(strategy, pages):
+    stream, chunks = chunked(pages, strategy)
+    assert "".join(unit.text[unit.copied_chars :] for unit in chunks.units) == stream.text
+    check = check_lossless(stream, chunks.units)
+    assert check.ok, check.problems
+
+
+@pytest.mark.parametrize("strategy", sorted(STRATEGIES))
+@given(pages=st.lists(st.text(max_size=400), min_size=1, max_size=5))
+@example(pages=["\x85"])  # found by Hypothesis: a page of blank lines only gave no piece
+@example(pages=[" ", "\n"])
+@settings(max_examples=80)
+def test_any_text_at_all_comes_back_whole(strategy, pages):
+    stream, chunks = chunked(pages, strategy)
+    check = check_lossless(stream, chunks.units)
+    assert check.ok, check.problems
+
+
+@pytest.mark.parametrize("strategy", sorted(STRATEGIES))
+@given(pages=directions())
+@example(pages=[f"|Name|Value|\n|---|---|\n|{'w' * 3_100}|giant row|\n|a|a|\n"])
+@settings(max_examples=60)
+def test_no_unit_is_over_the_maximum_unless_it_cannot_be_cut(strategy, pages):
+    """Over the maximum only if one block that cannot be cut: a sentence with no end, a $$
+    block, or one table row with its table's header (which every part of a table carries)."""
+    stream, chunks = chunked(pages, strategy)
+    if strategy == "fixed":
+        assert all(unit.chars <= FIXED_CHARS for unit in chunks.units)
+        return
+    for unit, start in zip(chunks.units, unit_starts(chunks.units), strict=True):
+        if unit.chars > MAX_CHARS:
+            end = start + unit.chars - unit.copied_chars
+            if unit.kind == "table" and not unit.copied_chars:  # a first part: its own header
+                rule = stream.text.find("|---|", start, end)
+                start = stream.text.index("\n", rule) + 1 if rule >= 0 else start
+            assert len(fine_atoms(stream.text, start, end)) == 1, unit.unit_id
+
+
+@pytest.mark.parametrize("strategy", ["structure", "recursive"])
+@given(pages=directions())
+@example(pages=["$$\n\n> 1 A made-up footnote.\n", "\n$$\n\n"])  # a note inside a formula
+@example(pages=["|Name|Value|\n", "|---|---|\n" + "|a made-up cell|1|\n" * 300])  # header split
+@settings(max_examples=60)
+def test_tables_and_formulas_stay_whole(strategy, pages):
+    stream, chunks = chunked(pages, strategy)
+    found = integrity({"rbi-90001": stream}, chunks.units, chunks.sections)
+    assert (found.rows_cut, found.math_cut) == (0, 0)
+    first_parts = []
+    for unit in chunks.units:
+        if unit.kind == "table" and unit.copied_chars:
+            header = unit.text[: unit.copied_chars].split("\n")[:-1]
+            assert all(is_table_row(line) for line in header)
+            rows = [line for line in first_parts[-1].text.split("\n") if is_table_row(line)]
+            assert rows[: len(header)] == header  # the first rows of the table's first part
+        elif unit.kind == "table":
+            first_parts.append(unit)
+
+
+@pytest.mark.parametrize("strategy", sorted(STRATEGIES))
+@given(pages=directions())
+@settings(max_examples=30)
+def test_chunking_is_deterministic(strategy, pages):
+    assert jsonl_text(chunked(pages, strategy)[1].units) == jsonl_text(
+        chunked(pages, strategy)[1].units
+    )
+
+
+@given(pages=directions())
+@settings(max_examples=40)
+def test_every_strategy_writes_the_same_record_and_edges(pages):
+    for strategy in STRATEGIES:
+        stream, chunks = chunked(pages, strategy)
+        units, sections = chunks.units, chunks.sections
+        ids = [unit.unit_id for unit in units]
+        assert ids == [f"rbi-90001:{n:04d}" for n in range(1, len(units) + 1)]
+        assert [unit.prev for unit in units] == [None, *ids[:-1]]
+        assert [unit.next for unit in units] == [*ids[1:], None]
+        assert [uid for section in sections for uid in section.unit_ids] == ids
+        parent = {uid: section.section_id for section in sections for uid in section.unit_ids}
+        assert all(unit.parent == parent[unit.unit_id] for unit in units)
+        assert all(unit.strategy == strategy for unit in units + sections)
+        assert all(list(unit.model_dump()) == list(Unit.model_fields) for unit in units)
+        assert not integrity({"rbi-90001": stream}, units, sections).field_problems
+        for unit in units:
+            assert all(ids.index(child) > ids.index(unit.unit_id) for child in unit.children)
+            if not STRATEGIES[strategy].links_references:
+                assert unit.refs == unit.refs_unresolved == unit.refs_documents == ()

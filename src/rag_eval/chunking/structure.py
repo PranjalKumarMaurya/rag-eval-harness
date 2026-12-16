@@ -154,6 +154,8 @@ class _Builder:
             self.start("text", self.heads, self.heads)
             self.heads = None
         self.close(end)
+        if not self.pieces and end:  # nothing but blank lines: one text piece
+            return [Piece(0, end, "text")]
         if self.pieces:
             self.pieces[0].start = 0
         return self.pieces
@@ -276,7 +278,8 @@ def split_table(text: str, piece: Piece) -> list[Piece]:
     if not rows:
         return _leaf(text, piece)
     rule = next((i for i in rows[:4] if _RULE_ROW.match(lines[i].text)), rows[0])
-    header = text[lines[rows[0]].start : lines[rule].end]
+    # The header rows only: a page break between them leaves a blank line not worth copying.
+    header = "".join(lines[i].text + "\n" for i in rows if i <= rule)
     body_start = lines[rule].end
     if body_start >= piece.end:
         return [piece]

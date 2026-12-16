@@ -25,6 +25,7 @@ from rag_eval.chunking.text import (
     ends_sentence,
     heading,
     is_table_row,
+    opens_math,
     paragraph_number,
     split_lines,
 )
@@ -162,21 +163,36 @@ def runs_on(body: str, next_body: str) -> bool:
     return not (heading(first) or is_table_row(first) or paragraph_number(first))
 
 
-def first_block_end(body: str) -> int | None:
-    """A page's text -> the start of the line after its first block; None if it is one block.
+def ends_in_math(text: str, in_math: bool = False) -> bool:
+    """A page's text, and whether it starts inside a $$ block -> whether it ends inside one."""
+    for line in split_lines(text):
+        in_math = "$$" not in line.text if in_math else opens_math(line.text)
+    return in_math
 
-    The first block is the first table (its rows), or the text up to the first blank line.
+
+def first_block_end(body: str, in_math: bool = False) -> int | None:
+    """A page's text, and whether it starts inside a $$ block -> the start of the line after its
+    first block; None if it is one block.
+
+    The first block is the first table (its rows), or the text up to the first blank line that
+    is not inside a $$ block (one the page opens, or one the page before left open).
     """
     lines = split_lines(body)
-    index = next((i for i, line in enumerate(lines) if not line.blank), len(lines))
+    index = (
+        0 if in_math else next((i for i, line in enumerate(lines) if not line.blank), len(lines))
+    )
     if index == len(lines):
         return None
-    if is_table_row(lines[index].text):
+    if not in_math and is_table_row(lines[index].text):
         while index < len(lines) and is_table_row(lines[index].text):
             index += 1
     else:
-        while index < len(lines) and not lines[index].blank:
+        while index < len(lines) and (in_math or not lines[index].blank):
+            text = lines[index].text
+            in_math = "$$" not in text if in_math else opens_math(text)
             index += 1
+        if in_math:
+            return None
     while index < len(lines) and lines[index].blank:
         index += 1
     return lines[index].start if index < len(lines) else None
@@ -192,6 +208,7 @@ def build_stream(records: Sequence[PageRecord]) -> Stream:
         record.text[: footnote_start(record.text)] if page_kind(record) != "contents" else ""
         for record in records
     ]
+    in_math = False  # whether the text so far ends inside a $$ block
     for index, record in enumerate(records):
         page, text = record.page, record.text
         if page_kind(record) == "contents":
@@ -200,9 +217,10 @@ def build_stream(records: Sequence[PageRecord]) -> Stream:
             continue
         body = bodies[index]
         following = bodies[index + 1] if index + 1 < len(records) else ""
-        continues = runs_on(body, following)
+        math_before, in_math = in_math, ends_in_math(body, in_math)
+        continues = in_math or runs_on(body, following)
         if pending:
-            close = first_block_end(body)
+            close = first_block_end(body, math_before)
             if close is not None:
                 pieces += [(page, 0, close, "body"), *pending, (page, close, len(body), "body")]
                 pending = []
