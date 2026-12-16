@@ -85,13 +85,18 @@ def chunk_corpus(all_streams: Mapping[str, Stream], strategy: str = DEFAULT_STRA
     return Chunks(strategy, dict(all_streams), units, sections)
 
 
-def write_jsonl(records: Iterable[Unit | Section], path: Path) -> str:
-    """Records -> a JSONL file, one record per line; returns the file's SHA-256."""
-    text = "".join(
+def jsonl_text(records: Iterable[Unit | Section]) -> str:
+    """Records -> JSONL: one JSON object per line, keys in field order, text as UTF-8."""
+    return "".join(
         json.dumps(record.model_dump(mode="json"), ensure_ascii=False) + "\n" for record in records
     )
+
+
+def write_jsonl(records: Iterable[Unit | Section], path: Path) -> str:
+    """Records -> a JSONL file with "\n" line ends on every system; returns its SHA-256."""
+    text = jsonl_text(records)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    path.write_text(text, encoding="utf-8", newline="\n")
     return sha256(text)
 
 
@@ -131,6 +136,7 @@ __all__ = [
     "build_stream",
     "check_lossless",
     "chunk_corpus",
+    "jsonl_text",
     "read_sections",
     "read_units",
     "streams",

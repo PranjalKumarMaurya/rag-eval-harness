@@ -14,17 +14,34 @@ from rag_eval.chunking import (
     build_stream,
     check_lossless,
     chunk_corpus,
+    jsonl_text,
     read_sections,
     read_units,
     streams,
     write_jsonl,
 )
 from rag_eval.chunking import records as records_module
-from rag_eval.chunking.cutting import atoms, fine_atoms, pack, sentences
+from rag_eval.chunking.cutting import atoms, carries_on, fine_atoms, pack, sentences
+from rag_eval.chunking.fixed import Fixed
+from rag_eval.chunking.measure import (
+    covers,
+    cuts_a_sentence,
+    edge_summary,
+    ends_mid_sentence,
+    evidence_paths,
+    hop_bucket,
+    integrity,
+    locate,
+    measure,
+    percentile,
+    quote_hits,
+    sizes,
+)
 from rag_eval.chunking.outline import outline
-from rag_eval.chunking.records import check_tiling, context, default_kind, paragraphs_in
+from rag_eval.chunking.records import check_tiling, context, default_kind, paragraphs_in, sha256
 from rag_eval.chunking.refs import Linker, section_label, title_key, title_keys
-from rag_eval.chunking.stream import first_block_end, footnote_start, runs_on
+from rag_eval.chunking.report import chunking_report
+from rag_eval.chunking.stream import Span, first_block_end, footnote_start, runs_on
 from rag_eval.chunking.structure import first_pass, split_items, split_table
 from rag_eval.chunking.text import (
     bare,
@@ -36,6 +53,7 @@ from rag_eval.chunking.text import (
     split_lines,
     sub_marker,
 )
+from rag_eval.golden import Evidence, GoldenItem
 from rag_eval.parsing import PageRecord
 
 TITLE = "Reserve Bank of India (Commercial Banks – Made-up Rules) Directions, 2025"
@@ -289,11 +307,31 @@ def test_the_outline_skips_footnotes_contents_and_formulas():
 
 
 def test_atoms_by_line_and_by_block_keep_blank_lines_and_formulas_together():
-    text = "\none\ntwo\n\n$$\nx\n\ny\n$$\nthree\n"
+    text = "\nOne.\nTwo.\n\n$$\nx\n\ny\n$$\nThree.\n"
     by_line = atoms(text, 0, len(text))
-    assert [text[a:b] for a, b in by_line] == ["\none\n", "two\n\n", "$$\nx\n\ny\n$$\n", "three\n"]
+    assert [text[a:b] for a, b in by_line] == [
+        "\nOne.\n",
+        "Two.\n\n",
+        "$$\nx\n\ny\n$$\n",
+        "Three.\n",
+    ]
     by_block = atoms(text, 0, len(text), by="block")
-    assert [text[a:b] for a, b in by_block] == ["\none\ntwo\n\n", "$$\nx\n\ny\n$$\nthree\n"]
+    assert [text[a:b] for a, b in by_block] == ["\nOne.\nTwo.\n\n", "$$\nx\n\ny\n$$\nThree.\n"]
+
+
+def test_a_sentence_wrapped_over_lines_or_pages_stays_in_one_atom():
+    text = "A sentence that goes\non here. Next.\nThis one runs\n\n\nacross a page.\n(a) an item\n"
+    assert [text[a:b] for a, b in atoms(text, 0, len(text))] == [
+        "A sentence that goes\non here. Next.\n",
+        "This one runs\n\n\nacross a page.\n",
+        "(a) an item\n",
+    ]
+    assert carries_on("in accordance with", "- **its** Board policy")
+    assert not carries_on("the users;", "next")
+    assert not carries_on("|a|b|", "next")
+    assert not carries_on("as follows", "(b) the item")
+    assert not carries_on("as follows", "|row|")
+    assert not carries_on("in accordance with", "The Board")
 
 
 def test_sentences_cut_a_line_but_not_a_table_row_or_a_formula():
@@ -638,3 +676,173 @@ def test_chunk_corpus_and_the_jsonl_files_round_trip(tmp_path):
     assert list(line)[:3] == ["unit_id", "strategy", "doc_id"]
     with pytest.raises(ValueError):
         chunking.Unit.model_validate({**line, "extra": 1})
+
+
+# --- measure.py and report.py -------------------------------------------------------------------
+
+
+def golden(item_id: str, kind: str, *evidence: tuple[str, int, str]) -> GoldenItem:
+    """A made-up golden item with the given evidence."""
+    return GoldenItem(
+        id=item_id,
+        question="A made-up question?",
+        answer="A made-up answer",
+        answerable=True,
+        type=kind,
+        evidence=tuple(Evidence(doc_id=d, page=p, quote=q) for d, p, q in evidence),
+        drafted_by="owner",
+    )
+
+
+MEASURED = [
+    "## **Chapter I - One**\n\n1. The first made-up rule applies to every bank.\n\n"
+    "2. The second made-up rule\nruns over two lines.\n\n|Kind|Limit|\n|---|---|\n|A|1|\n|B|2|\n",
+]
+
+
+def test_locate_finds_a_quote_whatever_its_whitespace():
+    pages = pages_of("rbi-90001", MEASURED)
+    text = pages[("rbi-90001", 1)].text
+    where = locate(Evidence(doc_id="rbi-90001", page=1, quote="made-up rule runs over"), pages)
+    assert where is not None and text[where[0] : where[1]] == "made-up rule\nruns over"
+    assert locate(Evidence(doc_id="rbi-90001", page=1, quote="not there"), pages) is None
+    assert locate(Evidence(doc_id="rbi-90001", page=9, quote="rule"), pages) is None
+
+
+def test_covers_joins_touching_spans_but_not_a_gap():
+    spans = [
+        Span(page=1, start=0, end=10),
+        Span(page=1, start=10, end=20),
+        Span(page=2, start=0, end=5),
+    ]
+    assert covers(spans, 1, 5, 20)
+    assert not covers(spans, 1, 5, 21)
+    assert not covers([Span(page=1, start=0, end=10), Span(page=1, start=11, end=20)], 1, 5, 15)
+    assert not covers(spans, 2, 4, 6)
+
+
+def test_quote_hits_and_dilution_per_strategy():
+    pages = pages_of("rbi-90001", MEASURED)
+    stream = build_stream(list(pages.values()))
+    items = [golden("d001", "lookup", ("rbi-90001", 1, "second made-up rule runs over"))]
+    structure = chunk_corpus({"rbi-90001": stream}, "structure")
+    (hit,) = quote_hits(items, pages, structure.units, structure.sections)
+    holder = next(unit for unit in structure.units if unit.unit_id == hit.unit_id)
+    assert holder.para_numbers == ("2",) and hit.section_id == holder.parent
+    assert hit.dilution == pytest.approx(hit.quote_chars / holder.chars)
+    units, sections = build_document(stream, Fixed(size=20).cut(stream), "fixed")  # < quote
+    (cut,) = quote_hits(items, pages, units, sections)
+    assert cut.unit_id is None and cut.dilution is None
+    assert cut.section_id == sections[0].section_id  # the section still holds it whole
+
+
+def test_percentile_and_sizes():
+    assert percentile([5, 1, 3, 2, 4], 0.5) == 3
+    assert percentile([5, 1, 3, 2, 4], 0) == 1 and percentile([5, 1, 3, 2, 4], 1) == 5
+    assert percentile([], 0.5) == 0
+    units = structure_units(MEASURED)
+    found = sizes(units)
+    assert found.minimum == min(unit.chars for unit in units) and found.over_max == 0
+    assert found.tiny == sum(unit.chars < 100 for unit in units)
+
+
+@pytest.mark.parametrize(
+    ("text", "mid"),
+    [
+        ("A rule.\n\n", False),
+        ("A rule;\n- (a) an item; and\n", False),
+        ("|a|b|\n", False),
+        ("**Table 18**\n", False),
+        ("55. *****\n", False),
+        ("ends at a stop.<sup>4</sup>\n", False),
+        ("## **A. Heading**\n", False),
+        ("a sentence that stops\n", True),
+        ("> 1 Amended by a made-up direction dated July 1, 2026\n", True),
+    ],
+)
+def test_ends_mid_sentence(text, mid):
+    assert ends_mid_sentence(text) is mid
+
+
+def test_a_sentence_is_cut_only_if_the_next_unit_carries_it_on():
+    assert cuts_a_sentence("the rule stops", "here.")
+    assert cuts_a_sentence("the rule sto", "ps here.")  # inside a line
+    assert not cuts_a_sentence("the rule stops\n", "The next one.")
+    assert not cuts_a_sentence("The rule.\n", "the next one")
+
+
+def test_integrity_finds_rows_cut_and_headers_repeated():
+    rows = "".join(f"|row {n}|{'made-up value ' * 6}|\n" for n in range(60))
+    stream = stream_of([f"|Name|Value|\n|---|---|\n{rows}"])
+    streams_by_id = {"rbi-90001": stream}
+    structure = chunk_corpus(streams_by_id, "structure")
+    found = integrity(streams_by_id, structure.units, structure.sections)
+    assert found.rows_cut == found.lines_cut == found.math_cut == 0
+    assert found.tables_split == found.headers_repeated == len(structure.units) - 1 > 0
+    assert not found.field_problems
+    fixed = chunk_corpus(streams_by_id, "fixed")
+    assert integrity(streams_by_id, fixed.units, fixed.sections).rows_cut > 0
+    broken = [structure.units[0].model_copy(update={"sha256": "0" * 64, "parent": "nowhere"})]
+    problems = integrity(streams_by_id, broken + structure.units[1:], structure.sections)
+    assert problems.field_problems == {"chars, est_tokens, sha256": 1, "edges": 1}
+
+
+def test_integrity_finds_a_cut_inside_a_formula():
+    stream = stream_of(["Before it.\n$$\nx = y + z\n$$\nAfter it.\n"])
+    units, sections = build_document(stream, Fixed(size=16).cut(stream), "fixed")
+    assert integrity({"rbi-90001": stream}, units, sections).math_cut > 0
+
+
+def test_paths_between_evidence_units():
+    first = pages_of(
+        "rbi-90001",
+        ["1. Alpha rule applies.\n\n2. Beta rule applies.\n\n3. Gamma rule, see paragraph 1.\n"],
+    )
+    second = pages_of("rbi-90002", ["1. Delta rule applies.\n"], OTHER_TITLE)
+    pages = {**first, **second}
+    chunks = chunk_corpus(streams(pages), "structure")
+    items = [
+        golden("d501", "multi", ("rbi-90001", 1, "Alpha rule"), ("rbi-90001", 1, "Beta rule")),
+        golden("d502", "multi", ("rbi-90001", 1, "Alpha rule"), ("rbi-90001", 1, "Gamma rule")),
+        golden("d503", "multi", ("rbi-90001", 1, "Alpha rule"), ("rbi-90001", 1, "rule applies")),
+        golden("d601", "multi", ("rbi-90001", 1, "Alpha rule"), ("rbi-90002", 1, "Delta rule")),
+        golden("d001", "lookup", ("rbi-90001", 1, "Alpha rule")),
+    ]
+    hits = quote_hits(items, pages, chunks.units, chunks.sections)
+    paths = {
+        path.item_id: path for path in evidence_paths(items, hits, chunks.units, chunks.sections)
+    }
+    assert sorted(paths) == ["d501", "d502", "d503", "d601"]  # multi questions only
+    assert (paths["d501"].hops, paths["d501"].edges) == (1, ("next",))
+    assert (paths["d502"].hops, paths["d502"].edges) == (1, ("ref",))
+    assert paths["d503"].hops == 0 and hop_bucket(paths["d503"]) == "same unit"
+    assert paths["d601"].hops is None and hop_bucket(paths["d601"]) == "no path"
+    assert edge_summary(("next", "next", "section", "next")) == "next ×3, section"
+
+
+def test_the_results_page_is_the_same_for_the_same_input_and_holds_no_text():
+    pages = pages_of("rbi-90001", MEASURED)
+    built = streams(pages)
+    items = [golden("d001", "lookup", ("rbi-90001", 1, "second made-up rule runs over"))]
+    measured = []
+    for name, strategy in STRATEGIES.items():
+        chunks = chunk_corpus(built, name)
+        digest = sha256(jsonl_text(chunks.units))
+        measured.append(
+            measure(
+                name,
+                built,
+                chunks.units,
+                chunks.sections,
+                digest,
+                items,
+                pages,
+                strategy.links_references,
+            )
+        )
+    page = chunking_report(measured, built)
+    assert page == chunking_report(measured, built)
+    assert page.startswith("# M4 chunking\n") and page.endswith("\n")
+    assert "| golden quotes in one unit | 1/1 | 1/1 | 1/1 |" in page
+    assert "| documents that come back whole | 1/1 | 1/1 | 1/1 |" in page
+    assert "made-up rule" not in page and "Chapter I - One" not in page

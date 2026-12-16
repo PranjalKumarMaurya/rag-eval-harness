@@ -3,11 +3,13 @@
     uv run python scripts/chunk_corpus.py                       # structure, the default
     uv run python scripts/chunk_corpus.py --strategy recursive  # or fixed
     uv run python scripts/chunk_corpus.py --strategy all        # all three, to compare them
+    uv run python scripts/chunk_corpus.py --report              # all three, and the results page
 
 Reads data/parsed/pages.jsonl (run scripts/parse_corpus.py first) and writes
 data/chunks/<strategy>/units.jsonl and sections.jsonl. Both hold RBI text, so data/chunks/ is
 git-ignored. Every document must come back whole (lossless) before a strategy's files are
-written. No step calls an API.
+written. --report also measures them against the golden set and writes
+docs/results/m4-chunking.md. No step calls an API.
 """
 
 import argparse
@@ -23,11 +25,15 @@ from rag_eval.chunking import (
     streams,
     write_jsonl,
 )
-from rag_eval.golden import read_pages
+from rag_eval.chunking.measure import Measures, measure
+from rag_eval.chunking.report import chunking_report
+from rag_eval.golden import read_golden, read_pages
 
 ROOT = Path(__file__).resolve().parents[1]
 PAGES = ROOT / "data" / "parsed" / "pages.jsonl"
 CHUNKS = ROOT / "data" / "chunks"
+GOLDEN = ROOT / "data" / "golden" / "golden.jsonl"
+REPORT = ROOT / "docs" / "results" / "m4-chunking.md"
 
 
 def main() -> int:
@@ -39,6 +45,9 @@ def main() -> int:
         default=DEFAULT_STRATEGY,
         help="default: %(default)s",
     )
+    parser.add_argument(
+        "--report", action="store_true", help="all three strategies, and write the results page"
+    )
     args = parser.parse_args()
     if not PAGES.exists():
         print(
@@ -48,9 +57,12 @@ def main() -> int:
         return 1
 
     started = time.perf_counter()
-    all_streams = streams(read_pages(PAGES))
+    pages = read_pages(PAGES)
+    all_streams = streams(pages)
+    items = read_golden(GOLDEN) if args.report else []
     print(f"{len(all_streams)} documents read in {time.perf_counter() - started:.1f} s")
-    chosen = list(STRATEGIES) if args.strategy == "all" else [args.strategy]
+    chosen = list(STRATEGIES) if args.strategy == "all" or args.report else [args.strategy]
+    measured: list[Measures] = []
     print(f"{'strategy':<10} {'units':>6} {'sections':>8} {'lossless':>9}  units.jsonl sha256")
     failed = False
     for name in chosen:
@@ -76,8 +88,27 @@ def main() -> int:
         write_jsonl(chunks.sections, folder / "sections.jsonl")
         seconds = time.perf_counter() - started
         print(f"{row}  {digest[:16]}  ({seconds:.1f} s)")
+        if args.report:
+            strategy = STRATEGIES[name]
+            measured.append(
+                measure(
+                    name,
+                    all_streams,
+                    chunks.units,
+                    chunks.sections,
+                    digest,
+                    items,
+                    pages,
+                    strategy.links_references,
+                )
+            )
     print(f"Written to {CHUNKS.relative_to(ROOT)}/<strategy>/ (git-ignored).")
-    return 1 if failed else 0
+    if failed:
+        return 1
+    if args.report:
+        REPORT.write_text(chunking_report(measured, all_streams), encoding="utf-8", newline="\n")
+        print(f"Results page: {REPORT.relative_to(ROOT)}")
+    return 0
 
 
 if __name__ == "__main__":
