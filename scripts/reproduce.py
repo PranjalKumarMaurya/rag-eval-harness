@@ -32,6 +32,9 @@ from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeEl
 from rich.rule import Rule
 from rich.table import Table
 
+from rag_eval.chunking import STRATEGIES, check_lossless, chunk_corpus, jsonl_text, streams
+from rag_eval.chunking.measure import quote_hits
+from rag_eval.chunking.records import sha256
 from rag_eval.golden import (
     check_quotes,
     check_set,
@@ -520,6 +523,44 @@ def golden(run: Run) -> dict[str, Value]:
     }
 
 
+def chunks(run: Run) -> dict[str, Value]:
+    """Cut the pages three ways; check that each document comes back whole and where the quotes
+    land."""
+    run.say("Each document's pages are joined into one text and cut into units three ways:")
+    run.say("by numbered paragraph (structure), by block and sentence (recursive), every 1,800")
+    run.say("characters (fixed). Every character of every page must be in exactly one unit.")
+    pages = read_pages(PAGES)
+    items = read_golden(GOLDEN)
+    all_streams = streams(pages)
+    facts: dict[str, Value] = {}
+    for name in STRATEGIES:
+        result = chunk_corpus(all_streams, name)
+        by_document: dict[str, list] = {}
+        for unit in result.units:
+            by_document.setdefault(unit.doc_id, []).append(unit)
+        broken = [
+            check
+            for doc_id, stream in all_streams.items()
+            if not (check := check_lossless(stream, by_document.get(doc_id, []))).ok
+        ]
+        for check in broken[:5]:
+            run.console.print(f"    [red]✗[/] {name}: {check.doc_id}: {escape(check.problems[0])}")
+        hits = quote_hits(items, pages, result.units, result.sections)
+        held = sum(hit.unit_id is not None for hit in hits)
+        whole = len(all_streams) - len(broken)
+        run.console.print(
+            f"    {name}: {len(result.units):,} units; {whole} of {len(all_streams)} documents "
+            f"whole; {held} of {len(hits)} golden quotes in one unit"
+        )
+        facts |= {
+            f"{name}_units": len(result.units),
+            f"{name}_whole": whole,
+            f"{name}_quotes": held,
+            f"{name}_hash": sha256(jsonl_text(result.units))[:12],
+        }
+    return facts
+
+
 STEPS = (
     Step(
         "computer",
@@ -611,6 +652,26 @@ STEPS = (
             Fact("lock", "test split lock (start of its SHA-256)"),
         ),
         golden,
+    ),
+    Step(
+        "chunks",
+        "M4 · chunking",
+        "Cut the pages into chunks",
+        "Cuts every document into units three ways (structure, recursive, fixed), checks that each "
+        "comes back whole, and finds each golden quote in one unit.",
+        "Search will match these units, and each citation points through a unit to its page. A "
+        "unit that lost or moved a character would cite the wrong text.",
+        tuple(
+            fact
+            for name in STRATEGIES
+            for fact in (
+                Fact(f"{name}_units", f"{name}: units"),
+                Fact(f"{name}_whole", f"{name}: documents that come back whole"),
+                Fact(f"{name}_quotes", f"{name}: golden quotes in one unit"),
+                Fact(f"{name}_hash", f"{name}: units (start of their SHA-256)"),
+            )
+        ),
+        chunks,
     ),
 )
 

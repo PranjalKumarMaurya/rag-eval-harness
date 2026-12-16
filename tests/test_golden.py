@@ -25,6 +25,7 @@ from rag_eval.golden import (
     DraftTask,
     Evidence,
     GoldenItem,
+    SpotCheck,
     Terminal,
     add,
     append_decision,
@@ -54,10 +55,12 @@ from rag_eval.golden import (
     read_golden,
     read_lock,
     read_pages,
+    read_spot_checks,
     read_tasks,
     relock,
     review,
     search_pages,
+    spot_check_problems,
     wording_overlap,
     write_golden,
     write_lock,
@@ -1002,6 +1005,58 @@ def call(status: str, cost: float) -> CallRecord:
     )
 
 
+def spot_check(name: str, result: str = "correct") -> SpotCheck:
+    return SpotCheck(
+        id=name,
+        checked_by="owner",
+        checked_on=date(2026, 12, 16),
+        method="PDF page, quote found, answer matches",
+        result=result,  # type: ignore[arg-type]
+    )
+
+
+def test_spot_checks_are_read_from_their_file_and_none_without_one(tmp_path):
+    path = tmp_path / "spot_check.jsonl"
+    assert read_spot_checks(path) == []
+    lines = [
+        spot_check("d101").model_dump_json(),
+        "",
+        spot_check("d102", "wrong").model_dump_json(),
+    ]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert [(check.id, check.result) for check in read_spot_checks(path)] == [
+        ("d101", "correct"),
+        ("d102", "wrong"),
+    ]
+    with pytest.raises(ValidationError):
+        SpotCheck.model_validate({**spot_check("d101").model_dump(), "result": "fine"})
+
+
+def test_a_spot_check_must_name_an_item_of_the_set_once():
+    items = valid_set()
+    known = items[0].id
+    checks = [spot_check(known), spot_check(known), spot_check("d999")]
+    assert spot_check_problems(items, checks) == [
+        "spot check of d999, which is not in the set",
+        f"{known} is spot-checked 2 times",
+    ]
+
+
+def test_the_report_names_the_spot_check_of_the_test_split():
+    items = valid_set()
+    test = sorted(item.id for item in items if item.split == "test")
+    page = golden_report(items, [], {}, [], "abc123", [spot_check(name) for name in test])
+    assert (
+        f"- Spot-checked by the owner: the {len(test)} test questions on 2026-12-16 (PDF page, "
+        "quote found, answer matches), all correct; one line each in "
+        "`data/golden/spot_check.jsonl`" in page
+    )
+    assert f"no banking expert did. The owner then spot-checked the {len(test)} test" in page
+    some = golden_report(items, [], {}, [], "abc123", [spot_check(test[0], "wrong")])
+    assert "the owner: 1 question on 2026-12-16" in some and "0 of 1 correct" in some
+    assert "Spot-checked" not in golden_report(items, [], {}, [], "abc123")
+
+
 def test_the_report_counts_the_set_the_drafts_and_the_review():
     items = valid_set()
     drafts = [candidate(make_item(f"d10{n}")) for n in range(1, 6)]
@@ -1116,3 +1171,13 @@ def test_the_committed_golden_set_keeps_every_rule_and_its_lock():
     items = read_golden(folder / "golden.jsonl")
     assert check_set(items) == []
     assert lock_digest(items) == read_lock(folder / "test.lock")
+
+
+def test_the_committed_spot_check_covers_the_test_split_once():
+    folder = Path(__file__).resolve().parents[1] / "data" / "golden"
+    items, checks = (
+        read_golden(folder / "golden.jsonl"),
+        read_spot_checks(folder / "spot_check.jsonl"),
+    )
+    assert spot_check_problems(items, checks) == []
+    assert {check.id for check in checks} == {item.id for item in items if item.split == "test"}

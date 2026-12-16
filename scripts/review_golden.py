@@ -28,6 +28,7 @@ from rag_eval.golden import (
     read_golden,
     read_lock,
     read_pages,
+    read_spot_checks,
     relock,
     review,
 )
@@ -40,6 +41,7 @@ CANDIDATES = ROOT / "runs" / "golden" / "candidates.jsonl"
 DECISIONS = ROOT / "runs" / "golden" / "review.jsonl"
 GOLDEN = ROOT / "data" / "golden" / "golden.jsonl"
 LOCK = ROOT / "data" / "golden" / "test.lock"
+SPOT_CHECKS = ROOT / "data" / "golden" / "spot_check.jsonl"
 REPORT = ROOT / "docs" / "results" / "m3-golden-set.md"
 
 
@@ -59,7 +61,8 @@ def main() -> int:
         run_ids = sorted({candidate.run_id for candidate in candidates})
         calls = [call for run_id in run_ids for call in ledger.run_records(run_id)]
         items, decisions = read_golden(GOLDEN), read_decisions(DECISIONS)
-        page = golden_report(items, candidates, decisions, calls, read_lock(LOCK))
+        checks = read_spot_checks(SPOT_CHECKS)
+        page = golden_report(items, candidates, decisions, calls, read_lock(LOCK), checks)
         REPORT.write_text(page, encoding="utf-8")
         print(f"Wrote {REPORT.relative_to(ROOT)}")
         return 0

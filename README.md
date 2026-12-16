@@ -5,8 +5,8 @@ for commercial banks. The evaluation harness is designed around fixed test sets,
 and a hard cap on API spend.
 
 **Status.** Built so far: the corpus (M1), the budget-checked LLM client, parsing with formula
-repair (M2), and a golden set of 50 questions with RBI's own words as evidence (M3). Retrieval,
-answer generation, and evaluation are later milestones.
+repair (M2), a golden set of 50 questions with RBI's own words as evidence (M3), and chunking with
+citations (M4). Retrieval, answer generation, and evaluation are later milestones.
 
 ## Reproduce our results
 
@@ -36,6 +36,7 @@ uv run python scripts/reproduce.py
 | Turn the PDFs into text, and repair damaged pages | M2 | Parses 2,641 pages and repairs the damaged ones |
 | Compare every page | M2 | Compares a fingerprint of every page, so one changed character shows |
 | Check the golden set | M3 | Checks the 50 questions' rules and test lock, and finds each quote on its page |
+| Cut the pages into chunks | M4 | Cuts every document three ways, checks each comes back whole, and finds each quote in one unit |
 
 - The script says what it is doing at each point. It waits for Enter only at the start, before it
   contacts RBI's site, and before anything would be paid.
@@ -269,8 +270,10 @@ names a page and a quote, not a chunk, so it still holds when later modules spli
 **Who made it.** Claude Haiku 5.5 drafted 108 candidates from sampled pages ($0.0607 in all).
 Claude Opus 5.5 checked each one against its PDF page, kept 45, and wrote the 5 unanswerable
 questions: banking questions the directions don't answer, to see whether a system says so instead of
-inventing an answer. No banking expert checked the set. Each answer is RBI's own text, so you can
-check any question yourself: open `data/raw/<doc_id>.pdf` at the page and find the quote.
+inventing an answer. The owner then spot-checked the 15 test questions on 2026-12-16: each quote
+found on its PDF page, each answer matching it, all correct (`data/golden/spot_check.jsonl`). No
+banking expert checked the set. Each answer is RBI's own text, so you can check any question
+yourself: open `data/raw/<doc_id>.pdf` at the page and find the quote.
 [`m3-golden-set.md`](docs/results/m3-golden-set.md) gives the counts, the cost, why drafts were
 rejected, and the set's limits.
 
@@ -312,6 +315,65 @@ page, find each quote, and tell me whether the answer says what the quotes say. 
 file, don't read .env, and make no paid API call.
 ```
 
+## Chunking
+
+Search will not match a whole direction; it matches small pieces of one, called **units**. To cut
+them, each direction's parsed pages are joined into one text, so a paragraph that runs across a page
+break stays in one piece. Footnotes at the foot of a page are kept apart from the text, and moved
+past the sentence the page break cut. Every unit keeps its pages and the exact characters it covers
+on each, so an answer can cite the page. Units are grouped into **sections** (the paragraphs under
+one heading, at most 8,000 characters) for a reader who needs more than one unit.
+
+Three strategies cut the same text and write the same record, so the evaluation can compare them:
+
+| Strategy | How it cuts | Units |
+|---|---|---|
+| `structure` (default) | one numbered paragraph or sub-paragraph per unit; tables and footnotes apart; over 3,000 characters, by sub-paragraphs, then sentences, and a table by rows with its header repeated | 7,961 |
+| `recursive` | blocks, then lines, then sentences, packed to about 1,800 characters | 3,025 |
+| `fixed` | every 1,800 characters, at a space: the baseline | 2,699 |
+
+| Field | Meaning |
+|---|---|
+| `unit_id`, `kind` | `<doc_id>:0001`; paragraph, subparagraph, table, footnote, contents or text |
+| `page_start`, `page_end`, `spans` | the pages, and the exact character ranges on each, of the unit's text |
+| `section_path`, `para_numbers`, `context` | where it sits: "title > chapter > section > para N" |
+| `text`, `copied_chars` | the text; a later part of a table starts with its header, copied (`copied_chars` long) |
+| `prev`, `next`, `parent`, `children` | the units around it, its section, and its sub-paragraphs, tables and footnotes |
+| `refs`, `refs_unresolved`, `refs_documents` | structure only: the paragraphs, annexes and footnotes it refers to; the references it could not link (Acts, circulars); other directions named by title |
+
+```sh
+uv run python scripts/chunk_corpus.py                  # structure: data/chunks/structure/
+uv run python scripts/chunk_corpus.py --strategy all   # all three strategies
+uv run python scripts/chunk_corpus.py --report         # all three, and docs/results/m4-chunking.md
+```
+
+It reads `data/parsed/pages.jsonl` (run `scripts/parse_corpus.py` first), takes a few seconds, and
+calls nothing. A strategy's files are written only if every document comes back whole: its units,
+joined, give back every character of every page exactly once. `data/chunks/` holds RBI text, so Git
+ignores it and CI fails if any of it is tracked.
+
+**Results.** All three strategies give back all 37 documents whole. Structure and recursive hold
+every one of the 72 golden quotes in one unit; fixed holds 65, because it cuts 7 of them in two.
+Structure links 95% of its references to paragraphs, annexes and footnotes; references to Acts,
+circulars and amendments stay unresolved. [`m4-chunking.md`](docs/results/m4-chunking.md) gives sizes,
+kinds, where cuts fall, how much of a unit each quote is (dilution), and the paths between the
+evidence of multi questions. Which kinds to search (contents pages, for example) is decided in M6.
+
+**After an RBI update**, run the parse again, then `chunk_corpus.py --report`. The reproduce step
+shows the new unit counts and hashes as `different`; check the results page, then record the
+baseline again (see [When you add a module](#when-you-add-a-module)).
+
+### Or look at it with Claude Code
+
+```text
+Show me how this repo cuts the RBI directions into chunks. Read "Chunking" in README.md. If
+data/parsed/pages.jsonl is missing, tell me to run the reproduce script first (it parses the PDFs)
+and stop. Otherwise run `uv run python scripts/chunk_corpus.py` (free, no API). Pick 5 units from
+data/chunks/structure/units.jsonl at random. For each, open data/raw/<doc_id>.pdf at page_start
+and tell me whether the unit's text is on that page and whether its context names the right
+chapter and paragraph. Don't change any file, don't read .env, and make no paid API call.
+```
+
 ## Checks
 
 ```sh
@@ -342,11 +404,14 @@ Both are free for a public repository and need no API key. The heavy runs happen
   - `vision.py`: rereads pages with damaged formulas with a vision model, and keeps the answers
   - `recipes.py`: rebuilds an accepted answer from the parser's text and a small recipe
   - `golden.py`: the golden set: its format and checks, drafting, review, and its report
+  - `chunking/`: pages to units and sections by three strategies, with references, measures and
+    the results page
   - `reproduce.py`: compares a run's results with those of the build computer
   - `llm/`: the only place that calls paid APIs. It holds the price table, ledger, budget guard and client.
 - `scripts/`: command-line entry points
 - `data/`: corpus sources and manifest, the RBI PDFs (`raw/`), the vision manifest and recipes, the
-  golden set (`golden/`), the reproduce baseline, and the gitignored parsed pages and answers
+  golden set (`golden/`), the reproduce baseline, and the gitignored parsed pages, answers and
+  chunks
 - `experiments/`: scripts behind a decision or a results table, such as the guard's damage test
 - `tests/`: mirrors `src/`
 - `runs/` (gitignored): per-run call logs and the spend ledger

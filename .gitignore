@@ -9,6 +9,8 @@ data/raw/*
 !data/raw/*.pdf
 !data/raw/NOTICE.md
 data/parsed/
+# Units and sections: converted RBI text, rebuilt by scripts/chunk_corpus.py.
+data/chunks/
 data/index/
 runs/
 # Paid vision answers: converted RBI text, so never committed. data/vision_manifest.json holds
