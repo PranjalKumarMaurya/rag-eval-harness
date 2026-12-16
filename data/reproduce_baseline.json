@@ -4,6 +4,20 @@
   "skipped": 0,
   "tests": 260
  },
+ "chunks": {
+  "fixed_hash": "f9eaef1bc5e0",
+  "fixed_quotes": 65,
+  "fixed_units": 2699,
+  "fixed_whole": 37,
+  "recursive_hash": "e600975ffbf0",
+  "recursive_quotes": 72,
+  "recursive_units": 3025,
+  "recursive_whole": 37,
+  "structure_hash": "6dd2befceac8",
+  "structure_quotes": 72,
+  "structure_units": 7961,
+  "structure_whole": 37
+ },
  "computer": {
   "cores": 12,
   "onnxruntime": "1.32.0",
@@ -2949,6 +2963,7 @@
  },
  "seconds": {
   "checks": 12,
+  "chunks": 4,
   "computer": 0,
   "corpus": 88,
   "golden": 0,
