@@ -1031,12 +1031,17 @@ def test_the_report_counts_the_set_the_drafts_and_the_review():
     assert "Multi questions: 6 join two sections of one document" in page
     assert "25 documents are cited" in page and "| rbi-90001 |" in page
     assert "| 8 | 1 | 16,000 | 6,400 | 0.0070 |" in page
+    assert f"| {PROMPT_VERSION} | 7 | 2 |" in page  # d101 and d102 accepted
     assert (
         "Tasks drafted: 7; with a draft: 6; without one (refused, cut off or unreadable): 1" in page
     )
     assert "Drafts with a quote not on its page: 1 of 6 (17%)" in page
     assert "| 6 | 1 | 1 | 2 | 2 |" in page  # kept as drafted, after an edit, rejected, not reviewed
-    assert f"| {CHECKLIST[1]} | 1 |" in page and "| other reason | 1 |" in page
+    assert f"| {CHECKLIST[1]} | 1 |" in page and "| too easy | 1 |" in page
+    assert (
+        "uncertain by about ±14 percentage points" in page
+        and "test questions, by about ±25" in page
+    )
     assert "written for the set, not drafted from a sampled page: 1 (1 unanswerable)." in page
     assert "Decisions made by: owner (5)." in page
     assert "- Written by: claude-haiku-5-5 (45), owner (5)" in page
@@ -1088,3 +1093,14 @@ def test_each_prompt_version_keeps_its_text():
     assert "Never ask about the document itself" in DRAFT_SYSTEM
     assert "name the direction in the question" in DRAFT_SYSTEM
     assert "3 years, not three years" in DRAFT_SYSTEM
+
+
+def test_rejection_reasons_are_grouped_by_kind():
+    assert golden.rejection_reason(CHECKLIST[2] + " Only one condition is quoted.") == CHECKLIST[2]
+    assert golden.rejection_reason("asks about the document itself (contents page)") == (
+        "asks about the document itself"
+    )
+    assert golden.rejection_reason("not a multi question. One page holds it all.") == (
+        "not a multi question"
+    )
+    assert golden.rejection_reason("") == "no reason given"

@@ -1377,6 +1377,22 @@ def _counted(names: Iterable[str]) -> str:
     return ", ".join(f"{name} ({count})" for name, count in counts) or "none"
 
 
+def _margin(count: int) -> float:
+    """A number of questions -> the 95 per cent margin of a measured share near one half, in
+    percentage points."""
+    return 100 * 1.96 * math.sqrt(0.25 / count) if count else 0.0
+
+
+def rejection_reason(reason: str) -> str:
+    """A rejection's reason -> its kind: the checklist question it starts with, or the reason
+    without the detail in brackets or after the first sentence."""
+    for question in CHECKLIST:
+        if reason.startswith(question):
+            return question
+    kind = reason.split(" (")[0].split(". ")[0].rstrip(".")
+    return kind or "no reason given"
+
+
 def _share(part: int, whole: int) -> str:
     """Counts -> "part of whole (percent)"."""
     return f"{part} of {whole} ({part / whole:.0%})" if whole else "0 of 0"
@@ -1522,6 +1538,20 @@ def golden_report(
         "## Review",
         "",
     ]
+    kept_ids = {d.id for d in decisions.values() if d.action == "accept"}
+    lines += ["By prompt version:", ""]
+    lines += _table(
+        ["prompt", "drafts", "kept"],
+        [
+            [
+                version,
+                sum(c.prompt_version == version for c in candidates),
+                sum(c.prompt_version == version and c.task.id in kept_ids for c in candidates),
+            ]
+            for version in prompt_versions
+        ],
+    )
+    lines.append("")
     reviewed = [decisions[c.task.id] for c in drafted if c.task.id in decisions]
     accepted = [d for d in reviewed if d.action == "accept"]
     edited = sum(d.edited for d in accepted)
@@ -1539,13 +1569,11 @@ def golden_report(
             ]
         ],
     )
-    reasons = Counter(d.reason if d.reason in CHECKLIST else "other reason" for d in rejected)
-    lines += ["", "Rejections by the checklist question answered no:", ""]
-    lines += _table(
-        ["question", "rejected"],
-        [[question, reasons[question]] for question in CHECKLIST]
-        + [["other reason", reasons["other reason"]]],
-    )
+    reasons = Counter(rejection_reason(d.reason) for d in rejected)
+    lines += ["", "Why drafts were rejected (a checklist question answered no, or another reason):"]
+    lines += [""]
+    ranked = sorted(reasons.items(), key=lambda reason: (-reason[1], reason[0]))
+    lines += _table(["reason", "rejected"], [[kind, count] for kind, count in ranked])
     lines += [
         "",
         f"Decisions made by: {_counted(d.by for d in decisions.values())}.",
@@ -1576,4 +1604,24 @@ def golden_report(
     )
     lines += ["", "Distribution, all answerable questions:", ""]
     lines += _table(["overlap", "questions"], overlap_histogram(items))
+    tests = sum(item.split == "test" for item in items)
+    lines += [
+        "",
+        "## Limits, and what the later modules do about them",
+        "",
+        f"- **Size.** A share measured on {len(items)} questions is uncertain by about "
+        f"±{_margin(len(items)):.0f} percentage points (95 per cent, at a share near one half); on "
+        f"the {tests} test questions, by about ±{_margin(tests):.0f}. Results from M4 on carry "
+        "confidence intervals, and the set grows if a comparison needs it.",
+        "- **Who checked it.** Models wrote the questions and a model checked them against the "
+        "PDFs; no banking expert did. Each answer is RBI's own text, so anyone can check one by "
+        "finding its quote on the PDF page.",
+        "- **Rules repeat.** RBI states some rules in more than one direction, or twice in one. "
+        "Retrieval is scored on the quote's text wherever it is found, not only on the page given.",
+        "- **Rules in force now and from April 1, 2027 sit side by side** (for example rbi-13399 "
+        "and rbi-13159). Questions whose answer could differ name their direction; an answer taken "
+        "from the other direction is wrong.",
+        "- **Answer wording.** The answers are short and canonical. Generated answers are judged "
+        "on meaning (numbers by value and unit), not by matching words.",
+    ]
     return "\n".join(lines) + "\n"
