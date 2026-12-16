@@ -1043,3 +1043,48 @@ def test_the_report_counts_the_set_the_drafts_and_the_review():
     assert "- Checked against the PDFs by: owner (50)" in page
     assert "| all | 45 |" in page  # the 5 unanswerable items have no overlap
     assert "abc123" in page and "2026" not in page
+
+
+# --- drafting: what v1's drafts taught -------------------------------------------------------
+
+CONTENTS = "\n".join(
+    f"|**{letter}. Part {letter}** ...................................... {n}|"
+    for n, letter in enumerate("ABCD", start=2)
+)
+
+
+def test_a_contents_page_is_not_a_table_page_and_is_never_drafted_from(low_pair_weight):
+    pages = corpus()
+    for d in range(6):
+        pages[(f"rbi-9000{d}", 1)] = page(
+            f"rbi-9000{d}", 1, f"{FILLER}\n\n|a|b|\n|---|---|\n{CONTENTS}"
+        )
+    assert golden.page_kind(pages[("rbi-90000", 1)]) == "contents"
+    assert golden.page_kind(pages[("rbi-90000", 7)]) == "table"
+    tasks = plan_tasks(pages, {"lookup": 30, "table": 6})
+    assert all(key[1] != 1 for task in tasks for key in task.pages)
+
+
+def test_a_word_in_many_documents_is_no_key_term():
+    pages = {}
+    for d in range(golden.KEY_TERM_DOCUMENTS + 1):
+        document = f"rbi-9000{d}"
+        pages[(document, 1)] = page(document, 1, f"{FILLER} forfeiture")
+        for number in range(2, 56):  # 220 pages: a word on 4 of them is within KEY_TERM_SHARE
+            pages[(document, number)] = page(document, number, FILLER)
+    pages[("rbi-90000", 2)] = page("rbi-90000", 2, f"{FILLER} mudra")
+    pages[("rbi-90001", 2)] = page("rbi-90001", 2, f"{FILLER} mudra")
+    terms = golden.KeyTerms(pages)
+    assert "mudra" in terms.weight  # on 2 pages of 2 documents
+    assert int(golden.KEY_TERM_SHARE * len(pages)) == 4  # so only its 4 documents rule it out
+    assert "forfeiture" not in terms.weight  # on 4 pages, one in each of 4 documents
+
+
+def test_each_prompt_version_keeps_its_text():
+    assert PROMPT_VERSION == "m3-draft-v2"
+    assert golden.PROMPTS["m3-draft-v2"] == DRAFT_SYSTEM
+    v1 = golden.PROMPTS["m3-draft-v1"]
+    assert "Never ask about the document itself" not in v1 and "in digits" not in v1
+    assert "Never ask about the document itself" in DRAFT_SYSTEM
+    assert "name the direction in the question" in DRAFT_SYSTEM
+    assert "3 years, not three years" in DRAFT_SYSTEM
